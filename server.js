@@ -541,7 +541,7 @@ app.post("/api/scan/read", (req, res) => {
     // the phone sees each card it sent: name, value, and whether to look again
     for (const key of new Set(slots.map((x) => x.key))) {
       const mine = read.cards.filter((_, i) => slots[i].key === key);
-      setPhone(key, { stage: "read", readUsd: ((read.usage?.usd || 0) * mine.length) / Math.max(1, read.cards.length), cards: mine.map((c) => ({ name: c.name, grade: c.grade, value: c.value, position: c.position, problem: c.problem, have: c.have, ...forShow(c), check: c.checklist?.note || c.parallel_check || (c.readBy ? "Read by Google's backup reader (the main one is overloaded) — check the version on the computer" : "") || (c.confidence === "low" ? "The reader isn't sure — look at it on the computer" : "") || "" })) });
+      setPhone(key, { stage: "read", readUsd: ((read.usage?.usd || 0) * mine.length) / Math.max(1, read.cards.length), cards: mine.map((c) => ({ name: c.name, grade: c.grade, value: c.value, position: c.position, problem: c.problem, have: c.have, ...forShow(c), check: c.checklist?.note || c.parallel_check || (c.readBy ? "Read by Google's backup reader (the main one is overloaded) — check the version on the computer" : "") || (c.confidence === "low" ? "The reader isn't sure — look at it on the computer" : "") || bigRaw(c) || "" })) });
       finishPhone(key);
       const back = slots.find((x) => x.key === key && x.backKey)?.backKey;
       if (back) setPhone(back, { stage: "read", backOf: phoneName(key) }), finishPhone(back);
@@ -610,6 +610,9 @@ function setPhone(key, patch) {
   phoneStatus.set(n, { ...(phoneStatus.get(n) || {}), ...patch, at: Date.now() });
   if (phoneStatus.size > 3000) for (const k of [...phoneStatus.keys()].slice(0, 1000)) phoneStatus.delete(k);
   publishSoon(n); // a phone sending through the MJC store sees it there
+  savePhoneSoon();
+}
+function savePhoneSoon() {
   phoneSaveTimer ||= setTimeout(() => {
     phoneSaveTimer = null;
     try {
@@ -647,6 +650,9 @@ function haveIt(c) {
  * by eye), whether the card is on the want list (and the most it's worth paying), and how many copies are in stock in
  * any grade (so a show doesn't double up on a card).
  */
+/** A big ungraded value is usually the wrong version read off a shiny card (12/05: a $20 Silver Wave read as a $2,000
+ * White Sparkle, which made the phone's total "$2,413"): a look before it's trusted */
+const bigRaw = (c) => (!/\b(psa|bgs|sgc|cgc|tag|hga)\b/i.test(String(c.grade || "")) && c.value >= 500 ? `The price guide says $${Math.round(c.value).toLocaleString("en-US")} ungraded for this version — make sure the version (parallel) is right before it goes in` : "");
 function forShow(c) {
   const out = {};
   if (c.url) Object.assign(out, { url: c.url, matched: store.clean.str(c.matched, 160) });
@@ -662,9 +668,71 @@ app.get("/api/scan/phone-status", (req, res) => {
   // several sessions: pictures a phone carried into a new session keep their own session's name
   const sessions = String(req.query.session || "").split(",").map((s) => s.replace(/\W/g, "")).filter(Boolean).slice(0, 5);
   const out = [];
+  bookSync();
   for (const [n, v] of phoneStatus) if (sessions.some((s) => n.startsWith(`phone-${s}-`))) out.push([n, v]);
   res.json({ pictures: withInv(out), computer: inboxSeenAt ? Math.round((Date.now() - inboxSeenAt) / 1000) : null });
 });
+/** Every inventory number a picture's status points at (its adds, its sales, what was paid, what was taken out) */
+const skusOf = (st) => [...(st.skus || []), ...Object.values(st.cardSkus || {}), ...Object.values(st.sold || {}).map((v) => v?.sku), ...Object.values(st.paidSet || {}).map((v) => v?.sku), ...Object.values(st.removed || {}).map((v) => v?.sku)].filter(Boolean);
+/**
+ * The day's book on every phone (3.29 — Joseph at a show, after sales were entered on the computer: "most of the cards
+ * are still not displaying on my iPad … it says we've only sold 9 cards"). A card sold today, or bought today (in
+ * stock, with what was paid), that no picture of a phone's session went into gets an entry in that session shaped like
+ * a typed card's — no picture, its inventory number — so the phone lists it and its Sold / Bought totals are the whole
+ * day's, not only its own pictures'. Sessions with a picture in the last 18 hours. The row itself rides along as `inv`
+ * like any card's, so the phone's ✎ Edit and its lot sale work on it too.
+ */
+function bookSync() {
+  const day = new Date().toLocaleDateString("en-CA"), since = Date.now() - 18 * 3600000;
+  const dayOf = (iso) => (iso ? new Date(iso).toLocaleDateString("en-CA") : "");
+  const all = new Map(store.inventoryView().filter((r) => r.sku).map((r) => [r.sku, r]));
+  const boughtToday = (r) => r.status !== "sold" && !r.costPending && r.cost > 0 && dayOf(r.added) === day;
+  const rows = [...all.values()].filter((r) => (r.status === "sold" ? r.soldDate === day : boughtToday(r)));
+  const saleOf = (r) => (r.status === "sold" ? { 0: { price: r.soldPrice ?? null, sku: r.sku } } : null);
+  const sessions = new Map(); // session → { live, skus, book: sku → picture name }
+  for (const [n, v] of phoneStatus) {
+    const s = n.match(/^phone-(\w+)-/)?.[1];
+    if (!s || v.stage === "find") continue;
+    const x = sessions.get(s) || { live: false, skus: new Set(), book: new Map() };
+    if (v.book) x.book.set(v.skus?.[0], n);
+    else {
+      x.live ||= (v.at || 0) > since;
+      for (const k of skusOf(v)) x.skus.add(k);
+    }
+    sessions.set(s, x);
+  }
+  let changed = false;
+  for (const [s, x] of sessions) {
+    if (!x.live) continue;
+    // a book card's sale as it stands now: sold since, its sale undone, its price changed on the computer (a card
+    // taken out of inventory says so through its `inv`)
+    for (const [sku, name] of x.book) {
+      const r = all.get(sku), cur = phoneStatus.get(name);
+      if (!r || !cur) continue;
+      const sale = saleOf(r), was = cur.sold?.[0];
+      if (sale ? was && was.price === sale[0].price : !was) continue;
+      const { sold: _was, ...rest } = cur;
+      phoneStatus.set(name, { ...rest, ...(sale ? { sold: sale } : {}), mode: boughtToday(r) ? "buy" : "sell" });
+      publishSoon(name);
+      changed = true;
+    }
+    for (const r of rows) {
+      const sale = saleOf(r);
+      if (x.book.has(r.sku) || x.skus.has(r.sku)) continue; // already there, or one of this session's own pictures
+      // a picture-shaped name the store takes (five digits at most): CRB-0018 → …-80018-s.jpg; a split sale's
+      // CRB-0005-S1, or a number already used, takes the next free one from 60000
+      const num = /^\D*\d+$/.test(r.sku) ? 80000 + (parseInt(String(r.sku).replace(/\D/g, ""), 10) % 10000) : 0;
+      let name = num ? `phone-${s}-${num}-s.jpg` : "";
+      for (let k = 60000; (!name || phoneStatus.has(name)) && k < 80000; k++) name = `phone-${s}-${k}-s.jpg`;
+      if (phoneStatus.has(name)) continue;
+      phoneStatus.set(name, { stage: "added", book: 1, by: "", error: null, at: Date.parse(r.added) || Date.now(), mode: boughtToday(r) ? "buy" : "sell",
+        cards: [{ name: r.name, grade: r.grade || "Raw", value: r.value ?? null, position: "", problem: "", have: null, ...(r.priceUrl ? { url: r.priceUrl } : {}), check: "" }], skus: [r.sku], ...(sale ? { sold: sale } : {}) });
+      publishSoon(name);
+      changed = true;
+    }
+  }
+  if (changed) savePhoneSoon();
+}
 /**
  * What the computer has on each card a phone picture went into (3.27 — Joseph at a show: "show the price Gemini gives +
  * our sticker price + what we sold it for + what we paid", and "pick a card and change the information manually"): the
@@ -672,7 +740,7 @@ app.get("/api/scan/phone-status", (req, res) => {
  * time. Short keys keep a busy day's session small. c: what was paid (null = not known yet, ✍); gone: not in inventory.
  */
 function invOf(st, bySku) {
-  const skus = new Set([...(st.skus || []), ...Object.values(st.cardSkus || {}), ...Object.values(st.sold || {}).map((v) => v?.sku), ...Object.values(st.paidSet || {}).map((v) => v?.sku), ...Object.values(st.removed || {}).map((v) => v?.sku)].filter(Boolean));
+  const skus = new Set(skusOf(st));
   if (!skus.size) return null;
   const out = {};
   for (const sku of skus) {
@@ -779,6 +847,7 @@ async function relayTick() {
       if (ask?.kind === "find") findSoon(ask, a.id, Date.parse(a.at) || Date.now());
       else if (ask) relay.adds.set(a.id, { ...ask, id: a.id, by: phoneBy(a.by), at: Date.parse(a.at) || Date.now(), cloud: true });
     }
+    bookSync();
     invChanged();
     if (reading) {
       const first = team.runsJobs();

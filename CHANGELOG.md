@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.29.0 — Selling | Buying, and the whole day's money on the iPad
+
+12/05, Joseph at a card show: "you should differentiate between what we bought and what we sold — we only bought 1 card
+for $45, the rest have been sold by us", "two separate tabs, one for buy and one for sell, that way we can take photos
+in its respected tab", and "most of the cards are still not displaying on my iPad … it says we've only sold 9 cards".
+- **Selling | Buying** at the top of Scan. A picture is tagged with the side it was taken on. When it's read, the next
+  step is one tap under it: **Sold — type the price** (the Sell sheet) or **Bought — type what you paid**.
+- **The day's book on every phone.** A card sold today, or bought today, that none of the phone's pictures went into
+  (rung up on the computer, typed on another phone) joins the phone's list as "💻 computer" with its inventory number.
+  It opens, shows its four prices and takes ✎ Edit like any card. A sale undone or a price fixed on the computer follows.
+- **Cards: Sold · Bought · Net today · Not sold**, from the inventory rows. Bought = taken on Buying (for pictures from
+  before there was a side: still in stock, with what was paid). What was paid for a card that was *sold* is its cost —
+  it counts toward profit, not as something bought today. All shows three groups — Not sold yet, Sold today, Bought
+  today — each with its count and its money; a **Bought** filter.
+- Scan's line under the shutter says **sold $… · bought $…** instead of "worth $…" (the price-guide total of every
+  picture: one misread card made it $2,413).
+- A card sold on a computer shows Sold on the phone too. The newest picture shows the card as the computer has it now
+  (a name or version fixed there), and what it sold for once it's sold.
+- **A big ungraded value is a ⚠.** $500 or more ungraded in the price guide asks for a look at the version before it's
+  trusted (a $20 Silver Wave was read as a $2,000 White Sparkle and was "Ready to add").
+
 ## 3.28.0 — Live scan: hold it over the card, it takes the picture when it's sharp
 
 12/05, Joseph at a card show: "instead of me just taking a blurry picture I should hold it over the card and have it

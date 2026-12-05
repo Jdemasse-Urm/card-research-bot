@@ -393,3 +393,48 @@ test("3.27 the phone shows each card's inventory row (four prices) and changes i
   assert.equal(pub.inv[cade.sku].l, 175);
   await bot.stop();
 });
+test("3.29 the day's book: a card sold or bought today on a computer joins a phone session's list; a sale undone follows", { timeout: 60000 }, async () => {
+  const bot = await startBot();
+  const rows = (await bot.call("POST", "/api/inventory/many", { items: [
+    { name: "2018 Panini Prizm Luka Doncic #280 RC", grade: "PSA 10", qty: 1, cost: 0, costPending: true, value: 229.26, listPrice: 250, status: "in_stock" },
+    { name: "1993 Fleer Michael Jordan #224", grade: "PSA 9", qty: 1, cost: 45, value: 45.69, status: "in_stock" },
+    { name: "1986 Topps Jerry Rice #161 RC", grade: "Raw", qty: 1, cost: 20, value: 46, status: "in_stock" },
+    { name: "2023 Topps Chrome Somebody #1", grade: "Raw", qty: 1, cost: 0, costPending: true, value: 5, status: "in_stock" },
+  ] })).body.rows;
+  const [luka, jordan, rice, other] = rows;
+  const pics = async (s = "bk") => (await bot.call("GET", `/api/scan/phone-status?session=${s}`)).body.pictures;
+  const sale = await bot.call("POST", "/api/show/sale", { items: [{ id: luka.id, qty: 1, price: 219.68 }], payment: "Other", soldOn: "Card show" });
+  assert.equal(sale.status, 200);
+  assert.deepEqual(await pics(), {}, "no phone has a picture today: nothing to add to");
+  // a phone's session with a picture today (the Jordan went into inventory from it)
+  await bot.call("DELETE", "/api/scan", { keys: ["phone-bk-0001-s.jpg"], added: { "phone-bk-0001-s.jpg": [jordan.sku] } });
+  let st = await pics();
+  const book = () => Object.entries(st).filter(([, v]) => v.book);
+  assert.deepEqual(book().map(([, v]) => v.skus[0]).sort(), [luka.sku, rice.sku].sort(), "sold today + bought today; not the phone's own card, not one with no cost");
+  const [ln, lv] = book().find(([, v]) => v.skus[0] === luka.sku);
+  assert.match(ln, /^phone-bk-8\d{4}-s\.jpg$/, "a name the store takes");
+  assert.deepEqual([lv.stage, lv.mode, lv.sold[0].price, lv.cards[0].name, lv.cards[0].grade], ["added", "sell", 219.68, luka.name, "PSA 10"]);
+  assert.deepEqual(lv.inv[luka.sku], { n: luka.name, g: "PSA 10", v: 229.26, l: 250, s: 219.68, c: null, st: "sold", pay: "Other" });
+  const rv = book().find(([, v]) => v.skus[0] === rice.sku)[1];
+  assert.deepEqual([rv.mode, rv.sold, rv.inv[rice.sku].c], ["buy", undefined, 20]);
+  // asked again: the same entries, not more
+  st = await pics();
+  assert.equal(book().length, 2);
+  // the sold price fixed on the computer, then the sale undone: the phone's entry follows
+  await bot.call("PATCH", `/api/inventory/${sale.body.sale.items[0].soldRowId}`, { soldPrice: 210 });
+  st = await pics();
+  assert.equal(st[ln].sold[0].price, 210);
+  assert.equal((await bot.call("POST", `/api/show/sale/${sale.body.sale.id}/undo`)).status, 200);
+  st = await pics();
+  assert.equal(st[ln].sold, undefined, "not sold any more");
+  assert.equal(st[ln].inv[luka.sku].st, "in_stock");
+  // the phone can change a book card like any other (its own row, by number)
+  const e = await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: ln, i: 0, sku: luka.sku, data: { set: { cost: 100 } } });
+  assert.equal(e.status, 200, e.text);
+  assert.equal((await bot.call("GET", "/api/scan/phone-adds")).body.find((a) => a.id === e.body.id).mine, true);
+  // through the store: the book reaches the phone's session there too
+  await bot.call("POST", "/api/show/sale", { items: [{ id: other.id, qty: 1, price: 4 }], payment: "Cash", soldOn: "Card show" });
+  const pub = await until(bot, () => S.statuses.map((s) => Object.values(s.bk || {}).find((x) => x.book && x.skus[0] === other.sku)).filter(Boolean).pop(), 30000);
+  assert.deepEqual([pub.mode, pub.sold[0].price, pub.inv[other.sku].s], ["sell", 4, 4]);
+  await bot.stop();
+});

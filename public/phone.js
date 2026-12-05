@@ -49,13 +49,16 @@ if (CLOUD) fetch("/health").then((r) => r.json()).then((j) => (storeVersion = j.
 const storeBefore = (v) => CLOUD && storeVersion != null && String(storeVersion).split(".").map(Number).reduce((d, n, k) => d || n - (v.split(".").map(Number)[k] || 0), 0) < 0;
 const STORE_LATER = "it comes with the MJC store's update (1.6.0), which is waiting on the store deploy on the computer.";
 // with no signal at all, the page still opens from the phone (the store's address is https, so it can keep a copy)
-if (CLOUD && "serviceWorker" in navigator) navigator.serviceWorker.register("phone-sw.js").catch(() => {});
+// 3.30: this line changes with every release (a test holds it to package.json) — which scanner this page is
+const PAGE_V = "3.30.0";
+let swReg = null;
+if (CLOUD && "serviceWorker" in navigator) navigator.serviceWorker.register("phone-sw.js", { updateViaCache: "none" }).then((r) => { swReg = r; }).catch(() => {});
 /** "2:45 PM" today, "Nov 5, 2:45 PM" before */
 const when = (t) => new Date(t).toLocaleString(undefined, new Date(t).toDateString() === new Date().toDateString() ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 // ---------------------------------------------------------------- this phone's settings (kept on the phone)
 
-const PREF_KEY = { who: "phoneWho", sound: "phoneSound", awake: "phoneAwake", theme: "phoneTheme", tab: "phoneTab", view: "phoneView", filter: "phoneFilter", sort: "phoneSort", buyPct: "phoneBuyPct", soldOn: "phoneSoldOn", payment: "phonePayment", mode: "phoneMode" };
+const PREF_KEY = { who: "phoneWho", sound: "phoneSound", awake: "phoneAwake", theme: "phoneTheme", tab: "phoneTab", view: "phoneView", filter: "phoneFilter", sort: "phoneSort", buyPct: "phoneBuyPct", soldOn: "phoneSoldOn", payment: "phonePayment", mode: "phoneMode", box: "phoneBox", fee: "phoneFee", hide: "phoneHide" };
 const prefs = {
   // whose phone ("Joseph", "Dad"): asked once, sent with every picture and ＋ Add so the computers can tell (3.22)
   who: ls.get("phoneWho", ""),
@@ -73,9 +76,18 @@ const prefs = {
   payment: ls.get("phonePayment", "Cash"),
   // 3.29 (Joseph at a show: "two separate tabs, one for buy and one for sell, that way we can take photos in its
   // respected tab and differentiate"): which side of the table the next pictures are
-  mode: ls.get("phoneMode", "sell") === "buy" ? "buy" : "sell",
+  // 3.30: a third side — Stock: cards already owned, going into inventory by themselves
+  mode: ["buy", "stock"].includes(ls.get("phoneMode", "sell")) ? ls.get("phoneMode", "sell") : "sell",
+  // 3.30: Stock mode's box or case (each stocked card's location) · today's table fee ({ amt, day }: Net counts it)
+  // · 👁 the day's totals and what was paid are blurred
+  box: ls.get("phoneBox", ""),
+  fee: ls.get("phoneFee", null),
+  hide: ls.get("phoneHide", false),
 };
 const setPref = (k, v) => { prefs[k] = v; ls.set(PREF_KEY[k], v); };
+const dayKey = () => new Date().toLocaleDateString("en-CA");
+/** Today's table fee (it clears itself the next day) */
+const feeToday = () => (prefs.fee && prefs.fee.day === dayKey() && prefs.fee.amt > 0 ? prefs.fee.amt : 0);
 const TABS = ["scan", "cards", "history", "settings"];
 
 // ---------------------------------------------------------------- the session
@@ -263,7 +275,7 @@ async function take(file) {
   const thumb = scaled(img, 240).toDataURL("image/jpeg", 0.68); // ~15 KB: a list of 150 fits the phone's room for a page
   img.close?.();
   const name = `phone-${session}-${String(n).padStart(4, "0")}-${side}`;
-  const pic = { name: name + ".jpg", n, side, thumb, stage: "queued", warn, at: Date.now(), mode: prefs.mode };
+  const pic = { name: name + ".jpg", n, side, thumb, stage: "queued", warn, at: Date.now(), mode: prefs.mode, ...(prefs.mode === "stock" && prefs.box ? { box: prefs.box } : {}) };
   // a retake: the new picture stands in for the old one here (the old one's cards leave the totals and ＋ Add)
   const old = retakeOf && byName(retakeOf);
   if (old) { old.replacedBy = n; pic.retakeOf = old.n; }
@@ -491,6 +503,32 @@ async function undoLast() {
 // ---------------------------------------------------------------- what the computer found
 
 let computerAge = null, computerName = null, polled = false, pollTimer = null, polling = false;
+// 3.30 Find in my inventory → Sell, on its way to the computer: its picture-shaped name → { sku, price, at }
+const foundAsks = {};
+const foundBusy = (sku) => Object.values(foundAsks).some((f) => f.sku === sku);
+/**
+ * Stock mode (3.30, Joseph: "we have a lot of inventory to scan in"): a Stock picture's cleanly read cards go into
+ * inventory by themselves, into its box — one ask a picture, once. ⚠ ones, a slab already in stock and a second scan
+ * of a sold one stay for a look, as with ＋ Add.
+ */
+let stocking = false;
+async function stockAuto() {
+  if (stocking || linkGone || storeBefore("1.7.0")) return;
+  stocking = true;
+  try {
+    for (const p of pics.filter((x) => x.mode === "stock" && !x.stockAsked && !x.book && canAdd(x))) {
+      const r = await api(API.add, json({ kind: "stock", pic: p.name, i: 0, cards: [], names: [], data: { location: p.box || "" }, by: prefs.who })).catch(() => null);
+      if (!r) break; // no signal: the next check tries again
+      if (r.status === 401) linkGone = true;
+      p.stockAsked = Date.now();
+      if (r.ok) p.addAsked = Date.now();
+    }
+  } finally {
+    stocking = false;
+    save();
+    drawSoon();
+  }
+}
 async function poll() {
   clearTimeout(pollTimer);
   if (polling) return;
@@ -538,6 +576,13 @@ async function poll() {
         if (!s?.book || byName(name)) continue;
         pics.push({ name, n: +name.match(/-(\d+)-s\.jpg$/)?.[1] || 0, side: "s", typed: true, book: true, mode: s.mode === "buy" ? "buy" : "sell", stage: s.stage || "added", cards: s.cards || [], skus: s.skus || [], sold: s.sold || null, inv: s.inv || null, at: s.at || Date.now() });
       }
+      // 3.30 Find in my inventory → Sell: the computer's answer (the sale on the day's book, or what went wrong)
+      for (const [pic, f] of Object.entries(foundAsks)) {
+        const done = Object.values(j.pictures || {}).find((x) => x?.book && x.skus?.[0] === f.sku && x.sold?.[0]);
+        if (done) { soldNow.push(done.sold[0]); delete foundAsks[pic]; }
+        else if (j.pictures?.[pic]?.askError) { say(`Didn't go through on the computer: ${j.pictures[pic].askError}`, "bad"); delete foundAsks[pic]; }
+        else if (Date.now() - f.at > 15 * 60000) delete foundAsks[pic];
+      }
       if (prefs.sound) { if (addedSkus.length) chime(); else if (readNow) beep(880); else if (failedNow) beep(330); }
       if (addedSkus.length) say(`In inventory: ${addedSkus.slice(0, 6).join(", ")}${addedSkus.length > 6 ? ` and ${addedSkus.length - 6} more` : ""} ✓`, "good");
       if (soldNow.length) say(`Sale recorded ✓ ${soldNow.slice(0, 3).map((v) => `${usd(v.price)}${v.sku ? ` (${v.sku})` : ""}`).join(", ")}${soldNow.length > 3 ? ` and ${soldNow.length - 3} more` : ""}`, "good");
@@ -546,12 +591,13 @@ async function poll() {
       if (editedNow && !soldNow.length && !paidNow.length) say(`Saved on the computer ✓`, "good");
       save();
       draw();
+      stockAuto();
     }
   } catch {
     /* the next poll tries again */
   } finally {
     polling = false;
-    pollTimer = setTimeout(poll, pics.some((p) => !["read", "error", "added"].includes(p.stage) || p.addAsked) ? 2000 : 6000);
+    pollTimer = setTimeout(poll, pics.some((p) => !["read", "error", "added"].includes(p.stage) || p.addAsked) || Object.keys(foundAsks).length ? 2000 : 6000);
   }
 }
 
@@ -608,9 +654,25 @@ const readFine = (p) => {
 /** cards the computer left for a check — never counting a card cut off at the edge (it was never this picture's) */
 const leftOf = (p) => Math.max(0, (p.addLeft || 0) - (p.cards || []).filter((c) => edge(p, c)).length);
 const allLeft = (p) => p.stage === "read" && leftOf(p) > 0;
-const canAdd = (p) => p.stage === "read" && !p.typed && !p.backOf && !p.addAsked && !p.replacedBy && !allLeft(p) && (p.cards || []).some((c, i) => trusted(c) && !sold(p, i) && !removedAt(p, c, i));
+const canAdd = (p) => p.stage === "read" && !p.typed && !p.backOf && !p.addAsked && !p.replacedBy && !allLeft(p) && (p.cards || []).some((c, i) => addable(p, c, i));
 /** Sold from this phone (3.25): the computer recorded it (p.sold), or the sale is on its way there (p.selling) */
 const sold = (p, i) => p.sold?.[i] || p.selling?.[i] || null;
+/** A card ＋ Add would take: trusted, not sold, not taken off the list — and (3.30) not a second scan of a sold slab,
+ *  nor a card that already has its own row in stock */
+const addable = (p, c, i) => trusted(c) && !sold(p, i) && !removedAt(p, c, i) && !twinOf(p, c, i) && !liveSku(p, c, i);
+/** The inventory number that is certainly this card's (a sale by number must never take the next card's row): the
+ *  computer said so for this card, or the picture is one card with one number */
+const sureSku = (p, c, i) => p.paidSet?.[i]?.sku || p.cardSkus?.[c.name] || ((p.skus || []).length === 1 && (p.cards || []).filter((x) => !edge(p, x)).length === 1 ? p.skus[0] : "");
+/** …and that row is in stock right now */
+const liveSku = (p, c, i) => { const s = sureSku(p, c, i), r = s && p.inv?.[s]; return r && !r.gone && r.st !== "sold" ? s : ""; };
+/**
+ * 3.30 sold-twice guard (12/05: one slab scanned three times, each picture offering to sell it): a card whose PSA cert
+ * is on a card already sold — as the computer said when it read it (c.was), or sold here since — is a second scan of
+ * that slab. It says so, can't be sold or added again, and ✕ Remove takes it off the list.
+ */
+let soldCerts = new Map(); // cert → { sku, price } of the sold card, from the last model()
+const certAt = (p, c, i) => String(c.cert || p.inv?.[skuAt(p, c, i)]?.ct || "").replace(/\D/g, "");
+const twinOf = (p, c, i) => (c.have || skuAt(p, c, i) || sold(p, i) ? null : c.was || (c.cert && soldCerts.get(String(c.cert))) || null);
 /** The number a card went into inventory as: from its sale, its Paid, or the computer's answer for the picture */
 const skuAt = (p, c, i) => p.sold?.[i]?.sku || p.paidSet?.[i]?.sku || skuOf(p, c) || "";
 /** Taken out of inventory: from this phone (✎ Edit → Remove), or its row is gone on the computer */
@@ -622,7 +684,7 @@ const droppingAt = (p, c, i) => Boolean(p.editAsk?.[i]?.set?.remove) && !skuAt(p
  * never added and never sold — the same slab scanned again, or the next card in the picture. Nothing in inventory
  * changes; the computer drops it from its own list too.
  */
-const canDrop = (p, c, i, st) => Boolean(c.name) && !p.typed && !p.book && !p.backOf && !p.replacedBy && ["read", "added"].includes(p.stage) && ["ready", "check", "retake", "have"].includes(st) && !skuAt(p, c, i) && !sold(p, i) && !p.sure?.[i];
+const canDrop = (p, c, i, st) => Boolean(c.name) && !p.typed && !p.book && !p.backOf && !p.replacedBy && ["read", "added"].includes(p.stage) && ["ready", "check", "retake", "have", "twin"].includes(st) && !skuAt(p, c, i) && !sold(p, i) && !p.sure?.[i];
 /**
  * A card as it stands (3.27): what the computer's inventory row says now (name, grade, the price guide's value, the
  * sticker, what it sold for, what was paid — null = not known yet), else what was read; a change sent from this phone
@@ -631,8 +693,9 @@ const canDrop = (p, c, i, st) => Boolean(c.name) && !p.typed && !p.book && !p.ba
 function cardNow(p, c, i) {
   const sku = skuAt(p, c, i), r = sku && p.inv?.[sku] && !p.inv[sku].gone ? p.inv[sku] : null;
   const out = r
-    ? { sku, inInv: true, name: r.n || c.name, grade: r.g || c.grade, value: r.v ?? null, list: r.l ?? null, sold: r.s ?? sold(p, i)?.price ?? null, paid: r.c ?? null, status: r.st || "" }
-    : { sku, inInv: false, name: c.name, grade: c.grade, value: c.value ?? null, list: null, sold: sold(p, i)?.price ?? null, paid: p.paidSet?.[i]?.paid ?? null, status: sold(p, i) ? "sold" : "" };
+    ? { sku, inInv: true, name: r.n || c.name, grade: r.g || c.grade, value: r.v ?? null, list: r.l ?? null, sold: r.s ?? sold(p, i)?.price ?? null, paid: r.c ?? null, status: r.st || "", pay: r.pay || "", loc: r.loc || "" }
+    // 3.30: before it's in inventory, its sticker is the one the camera read off the holder
+    : { sku, inInv: false, name: c.name, grade: c.grade, value: c.value ?? null, list: c.sticker ?? null, sold: sold(p, i)?.price ?? null, paid: p.paidSet?.[i]?.paid ?? null, status: sold(p, i) ? "sold" : "", pay: "", loc: p.box || "" };
   const e = p.editAsk?.[i]?.set;
   if (e) {
     if (e.name) out.name = e.name;
@@ -641,6 +704,7 @@ function cardNow(p, c, i) {
     if ("listPrice" in e) out.list = e.listPrice;
     if ("cost" in e) out.paid = e.cost;
     if (e.soldPrice) out.sold = e.soldPrice;
+    if (e.payment) out.pay = e.payment;
   }
   return out;
 }
@@ -653,7 +717,13 @@ function cardStatus(p, c) {
   if (removedAt(p, c, i)) return "removed";
   if (p.sold?.[i] || p.inv?.[skuAt(p, c, i)]?.st === "sold") return "sold"; // sold on a computer is sold here too (3.29)
   if (p.selling?.[i]) return "selling";
+  // 3.30: a card with its own row in stock is in inventory, whatever its picture's stage (its sale undone here)
+  {
+    const s = sureSku(p, c, i), r = s && p.inv?.[s];
+    if (r && !r.gone && r.st !== "sold" && (p.stage !== "read" || p.cardSkus?.[c.name])) return "added";
+  }
   if (c.have?.cert) return "have";
+  if (twinOf(p, c, i)) return "twin";
   if (p.stage === "added") return trusted(c) || p.sure?.[i] || p.cardSkus?.[c.name] ? "added" : "check";
   // a photo problem on a card that was read anyway (glare on a slab) is a ⚠ to look at, not a retake (3.27)
   if (c.problem) return c.name && !/^unknown\b/i.test(c.name) ? "check" : "retake";
@@ -662,7 +732,7 @@ function cardStatus(p, c) {
   if (p.addAsked) return "adding";
   return p.stage === "read" ? "ready" : "reading";
 }
-const STATUS_LABEL = { ready: "Ready to add", adding: "Adding…", added: "In inventory", check: "Check on a computer", retake: "Retake", have: "Already in stock", reading: "Reading", replaced: "Replaced", sold: "Sold", selling: "Sale sent", edge: "At the edge — left out", removed: "Taken out" };
+const STATUS_LABEL = { ready: "Ready to add", adding: "Adding…", added: "In inventory", check: "Check on a computer", retake: "Retake", have: "Already in stock", reading: "Reading", replaced: "Replaced", sold: "Sold", selling: "Sale sent", edge: "At the edge — left out", removed: "Taken out", twin: "Sold already" };
 
 // ---- at a card show (3.24): the most to pay, want-list hits, copies already in stock, where a price came from
 
@@ -693,7 +763,7 @@ const gradeChip = (g) => (g && !/^raw$/i.test(g) ? `<span class="grade">${esc(g)
 /** Ask the computer that read these pictures to add their trusted cards to the shared inventory. */
 // 3.26: from a card's sheet, with that sheet's own Paid (given) — and ⚠ cards its person said are right (sure: indexes)
 async function addPictures(list, { paid: given = null, sure = [] } = {}) {
-  const n = list.flatMap((p) => (p.cards || []).filter((c, i) => (trusted(c) && !sold(p, i) && !removedAt(p, c, i)) || sure.includes(i))).length;
+  const n = list.flatMap((p) => (p.cards || []).filter((c, i) => (addable(p, c, i)) || sure.includes(i))).length;
   if (!n) return;
   const paid = given ?? Math.max(0, parseFloat($("#paid").value) || 0);
   $("#addBtn").disabled = true;
@@ -742,13 +812,19 @@ function drawSoon() {
 /** Everything the tabs show, worked out once per draw */
 function model() {
   const live = pics.filter((p) => !p.replacedBy);
+  // 3.30 sold-twice guard: the PSA certs of the cards sold here, so a second scan of one of those slabs says so
+  soldCerts = new Map();
+  for (const p of live) (p.cards || []).forEach((c, i) => {
+    const sku = skuAt(p, c, i), r = sku ? p.inv?.[sku] : null, ct = certAt(p, c, i);
+    if (ct && (p.sold?.[i] || r?.st === "sold")) soldCerts.set(ct, { sku, price: r?.s ?? p.sold?.[i]?.price ?? null });
+  });
   const rows = [];
   for (const p of live) if (!p.backOf) (p.cards || []).forEach((c, i) => { if (!edge(p, c) && !removedAt(p, c, i)) rows.push({ p, c, i, st: cardStatus(p, c), now: cardNow(p, c, i) }); });
   const counts = { all: rows.length, ready: 0, check: 0, added: 0 };
   for (const r of rows) {
     if (r.st === "ready") counts.ready++;
     else if (r.st === "added") counts.added++;
-    else if (["check", "retake", "have"].includes(r.st)) counts.check++;
+    else if (["check", "retake", "have", "twin"].includes(r.st)) counts.check++;
   }
   const ready = rows.filter((r) => r.st === "ready");
   // sold ones leave what's on the table (its value and Pay up to) and get their own total
@@ -765,7 +841,14 @@ function model() {
   // shows us our true profits"): from the inventory rows themselves — sold, paid, and profit only where both are known
   const cents = (n) => Math.round(n * 100) / 100;
   const known = sales.filter((r) => r.now.paid != null && r.now.sold != null);
+  // 3.30 (12/05: "Not sold" showed 10 cards / $536 — stray reads of the case behind one slab): in stock is only what
+  // has an inventory row; a card that was read and never went in is counted apart
+  const stock = left.filter((r) => r.now.inInv && r.st !== "removed"), loose = left.filter((r) => !r.now.inInv);
   return {
+    stockN: stock.length, stockValue: cents(stock.reduce((n, r) => n + (r.now.value || 0), 0)),
+    looseN: loose.length, looseValue: cents(loose.reduce((n, r) => n + (r.now.value || 0), 0)),
+    stockedN: rows.filter((r) => r.p.mode === "stock" && r.st === "added").length,
+    fee: feeToday(),
     live, rows, counts,
     value: cents(left.reduce((n, r) => n + (r.now.value || 0), 0)),
     priced: left.some((r) => r.now.value != null),
@@ -898,11 +981,14 @@ function drawScan(m) {
       title = nowB.name;
       value = soldB ? nowB.sold : nowB.value;
       const pay = soldB ? null : payUp(nowB.value);
-      line = `<span class="val num">${value == null ? "No price" : usd(value)}</span>${gradeChip(nowB.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${pay != null ? `<span class="pay">pay up to ${usd(pay)}</span>` : ""}${showMarks(best)}${cards.length > 1 ? `<span class="muted">+${cards.length - 1} more</span>` : ""}`;
+      line = `<span class="val num">${value == null ? "No price" : usd(value)}</span>${gradeChip(nowB.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${nowB.list != null && !soldB ? `<span>🏷 ${usd(nowB.list)}</span>` : ""}${pay != null ? `<span class="pay">pay up to ${usd(pay)}</span>` : ""}${showMarks(best)}${cards.length > 1 ? `<span class="muted">+${cards.length - 1} more</span>` : ""}`;
       cls = "";
       // 3.29: the next step for the side this picture was taken on, one tap away
       const side = p.mode || prefs.mode;
-      if (side === "sell" && canSell(p, best, st)) act = `<button type="button" class="btn gold justAct" data-justsell="${cards.indexOf(best)}" data-pic="${esc(p.name)}">Sold — type the price</button>`;
+      // 3.30: a card with a sticker sells at it in one tap (where and how it was paid as last time; ↩ Undo sale takes it back)
+      if (side === "sell" && canSell(p, best, st)) act = nowB.list > 0
+        ? `<button type="button" class="btn gold justAct" data-juststick="${cards.indexOf(best)}" data-px="${nowB.list}" data-pic="${esc(p.name)}">Sold at the sticker — ${usd(nowB.list)}</button><button type="button" class="btn justAct" data-justsell="${cards.indexOf(best)}" data-pic="${esc(p.name)}">Sold — another price</button>`
+        : `<button type="button" class="btn gold justAct" data-justsell="${cards.indexOf(best)}" data-pic="${esc(p.name)}">Sold — type the price</button>`;
       else if (side === "buy" && canAdd(p)) act = `<button type="button" class="btn gold justAct" data-justbuy data-pic="${esc(p.name)}">Bought — type what you paid</button>`;
       const key = `${p.name}:${p.stage}`;
       if (key !== justKey && ["read", "added"].includes(p.stage)) { fresh = justKey !== null; justKey = key; }
@@ -918,8 +1004,10 @@ function drawScan(m) {
     const s = x.replacedBy ? "" : ["queued", "sent", "reading", "found", "held"].includes(x.stage) && !(x.stage === "found" && x.found === 0) ? "busy" : kind;
     return `<button type="button" data-name="${esc(x.name)}" aria-label="Picture ${x.n}: ${esc(text)}"${x.replacedBy ? ' class="replaced"' : ""}><img alt="" src="${thumbOf(x)}"><span class="no">#${x.n}</span><span class="s ${s}"></span></button>`;
   }).join("") : "");
-  $("#modeHint").textContent = retakeOf ? `Retake: the next picture replaces #${byName(retakeOf)?.n ?? ""}.` : prefs.mode === "buy" ? "Buying: a picture of each card you buy, then tap it and type what you paid." : "Selling: a picture of each card you sell, then tap it and type what it sold for. Sold together? Cards → Select.";
+  $("#modeHint").textContent = retakeOf ? `Retake: the next picture replaces #${byName(retakeOf)?.n ?? ""}.` : prefs.mode === "stock" ? "Stock: cards you already own. Each clean read goes into inventory by itself — a price sticker in the picture becomes its sticker." : prefs.mode === "buy" ? "Buying: a picture of each card you buy, then tap it and type what you paid." : "Selling: a picture of each card you sell, then tap it and type what it sold for. Sold together? Cards → Select.";
   for (const b of $$("#modeSeg [data-mode]")) b.setAttribute("aria-checked", String(b.dataset.mode === prefs.mode));
+  $("#boxRow").hidden = prefs.mode !== "stock";
+  if (document.activeElement !== $("#boxName")) $("#boxName").value = prefs.box;
   setHTML($("#shootLbl"), `<span class="up">Upload</span><small>#${card + 1}</small>`);
   $("#shoot").setAttribute("aria-label", `Upload picture ${card + 1}: camera or photos`);
   const u = lastUndoable();
@@ -930,6 +1018,7 @@ function drawScan(m) {
   // 3.29: the day's money, not what the pictures add up to in the price guide ("worth $2,413" was one misread card)
   if (m.counts.sold) mini.push(`<span>sold <b>${usd(m.soldTotal)}</b></span>`);
   if (m.boughtN) mini.push(`<span>bought <b>${usd(m.boughtTotal)}</b></span>`);
+  if (m.stockedN) mini.push(`<span>stocked <b>${m.stockedN}</b></span>`);
   if (m.counts.ready) mini.push(`<button type="button" class="go" data-go="cards"><b>${m.counts.ready}</b> ready to add</button>`);
   if (m.waiting) mini.push(`<span><b>${m.waiting}</b> waiting to send</span>`);
   setHTML($("#mini"), mini.join(""));
@@ -955,19 +1044,23 @@ function countUp(el, to) {
 
 const FILTERS = [["all", "All"], ["ready", "Ready to add"], ["check", "To check"], ["added", "In inventory"], ["sold", "Sold"], ["bought", "Bought"], ["want", "Want list"], ["noprice", "No price"]];
 const priceless = (r) => r.c.value == null && !["retake", "replaced"].includes(r.st);
-const inFilter = (r, f) => f === "all" || (f === "ready" && r.st === "ready") || (f === "added" && r.st === "added") || (f === "check" && ["check", "retake", "have"].includes(r.st)) || (f === "want" && Boolean(r.c.want)) || (f === "noprice" && priceless(r)) || (f === "sold" && r.kind === "sold") || (f === "bought" && r.kind === "bought");
+const inFilter = (r, f) => f === "all" || (f === "ready" && r.st === "ready") || (f === "added" && r.st === "added") || (f === "check" && ["check", "retake", "have", "twin"].includes(r.st)) || (f === "want" && Boolean(r.c.want)) || (f === "noprice" && priceless(r)) || (f === "sold" && r.kind === "sold") || (f === "bought" && r.kind === "bought");
+/** 3.30: search finds a card by any words of its name, its inventory number, grade, PSA cert, box, how it was paid,
+ *  its picture's number or a price on it */
+const hayOf = (r) => [r.now.name, r.c.name, r.now.sku, r.now.grade, certAt(r.p, r.c, r.i), r.now.loc, r.now.pay, r.now.list, r.now.sold, r.now.value, STATUS_LABEL[r.st], r.p.book ? "" : `#${r.p.n}`].filter((x) => x != null && x !== "").join(" ").toLowerCase();
+const matches = (r, q) => { if (!q) return true; const h = hayOf(r); return q.split(/\s+/).every((w) => h.includes(w)); };
 function drawCards(m) {
   const pay = payUp(m.value);
   const tally = (b, label, cls = "") => `<div class="t ${cls}"><b>${b}</b><span>${label}</span></div>`;
   const signed = (v) => `${v < 0 ? "−" : ""}${usd(Math.abs(v))}`;
-  const net = Math.round((m.soldTotal - m.boughtTotal) * 100) / 100; // money in − money out today
+  const fee = m.fee, net = Math.round((m.soldTotal - m.boughtTotal - fee) * 100) / 100; // money in − money out today, less the table
   setHTML($("#sum"), m.rows.length
     ? `<div class="tally">${[
       tally(usd(m.soldTotal), `Sold · ${m.counts.sold}`, "up"),
       tally(usd(m.boughtTotal), `Bought · ${m.boughtN}`),
-      tally(signed(net), "Net today", net >= 0 ? "up" : "down"),
-      tally(m.priced ? usd(m.value) : "—", `Not sold · ${m.left}`),
-    ].join("")}</div><span class="sub">${plural(m.rows.length, "card")}${m.counts.added ? `, ${m.counts.added} in inventory` : ""}${m.counts.check ? `, ${m.counts.check} to check` : ""}. Net = sold − bought today. Not sold = what the rest are worth in the price guide.</span>${m.profit != null ? `<span class="sub">Profit on the ${plural(m.profitN, "sold card")} with what you paid: <b>${signed(m.profit)}</b>.</span>` : ""}${m.needPaid ? `<span class="sub need">✍ ${plural(m.needPaid, "sold card")} without what you paid — fill it in for the true profit. Tap one → ✎ Edit → Paid.</span>` : ""}${pay != null && m.priced ? `<span class="paySum">Pay up to <b>${usd(pay)}</b> for all of them (${prefs.buyPct}% of what they're worth)</span>` : ""}`
+      tally(signed(net), fee ? `Net · after the ${usd(fee)} table` : "Net today", net >= 0 ? "up" : "down"),
+      tally(m.stockN ? usd(m.stockValue) : "—", `In stock · ${m.stockN}`),
+    ].join("")}</div><span class="sub">${plural(m.rows.length, "card")}${m.counts.added ? `, ${m.counts.added} in inventory` : ""}${m.counts.check ? `, ${m.counts.check} to check` : ""}. Net = sold − bought${fee ? " − the table fee" : ""} today. In stock = what your unsold inventory cards here are worth in the price guide.</span>${m.looseN ? `<span class="sub">${plural(m.looseN, "card")} scanned but not in inventory${m.looseValue ? ` (${usd(m.looseValue)} in the price guide)` : ""} — sell them, ＋ Add them, or ✕ Remove a mis-scan.</span>` : ""}${m.profit != null ? `<span class="sub">Profit on the ${plural(m.profitN, "sold card")} with what you paid: <b class="priv">${signed(m.profit)}</b>.</span>` : ""}${m.needPaid ? `<span class="sub need">✍ ${plural(m.needPaid, "sold card")} without what you paid — fill it in for the true profit. Tap one → ✎ Edit → Paid.</span>` : ""}${pay != null && m.priced ? `<span class="paySum">Pay up to <b>${usd(pay)}</b> for all of them (${prefs.buyPct}% of what they're worth)</span>` : ""}<span class="sumActs"><button type="button" class="copy" data-report>📊 Day report</button><button type="button" class="copy" data-hide aria-pressed="${Boolean(prefs.hide)}">${prefs.hide ? "👁 Show money" : "👁 Hide money"}</button></span>`
     : `<span class="sub">Nothing read yet this session.</span>`);
   $("#pickBtn").setAttribute("aria-pressed", String(Boolean(picking)));
   $("#pickBtn").textContent = picking ? "Done" : "Select";
@@ -982,7 +1075,7 @@ function drawCards(m) {
     setHTML($("#chips"), FILTERS.filter(([f]) => !["want", "noprice", "sold", "bought"].includes(f) || counts[f] || prefs.filter === f).map(([f, label]) => `<button type="button" data-f="${f}" aria-pressed="${prefs.filter === f}">${label}<span class="n">${counts[f]}</span></button>`).join(""));
     $("#sortBtn").textContent = prefs.sort === "value" ? "By value" : "Newest";
     const q = $("#q").value.trim().toLowerCase();
-    const rows = m.rows.filter((r) => inFilter(r, prefs.filter) && (!q || String(r.c.name).toLowerCase().includes(q)));
+    const rows = m.rows.filter((r) => inFilter(r, prefs.filter) && matches(r, q));
     rows.sort(prefs.sort === "value" ? (a, b) => (b.c.value || 0) - (a.c.value || 0) : (a, b) => b.p.at - a.p.at || a.i - b.i);
     // 3.29: All shows three groups, each with its count and its money — what still needs a price, what was sold,
     // what was bought (the sort is stable: each group keeps its order)
@@ -1000,8 +1093,8 @@ function drawCards(m) {
         const now = r.now, pay = payUp(now.value);
         const sale = sold(r.p, r.i);
         const head = grouped && (k === 0 || rows[k - 1].kind !== r.kind) ? `<div class="secRow ${r.kind}"><b>${headOf(r.kind)[0]}</b><span>${headOf(r.kind)[1]}</span></div>` : "";
-        const val = sale || r.kind === "sold" ? `${usd(now.sold ?? sale?.price)}<small>sold</small>` : now.value != null ? `${usd(now.value)}${pay != null ? `<small>pay ≤ ${usd(pay)}</small>` : ""}` : priceless(r) ? `<small class="none">No price</small>` : "—";
-        const money = `${now.list != null ? `<span>🏷 ${usd(now.list)}</span>` : ""}${now.paid != null ? `<span>paid ${usd(now.paid)}</span>` : r.kind !== "open" ? `<span>✍ paid?</span>` : ""}`;
+        const val = sale || r.kind === "sold" ? `${usd(now.sold ?? sale?.price)}<small>sold${offSticker(now)}</small>` : now.value != null ? `${usd(now.value)}${pay != null ? `<small>pay ≤ ${usd(pay)}</small>` : ""}` : priceless(r) ? `<small class="none">No price</small>` : "—";
+        const money = `${now.list != null ? `<span>🏷 ${usd(now.list)}</span>` : ""}${now.paid != null ? `<span class="priv">paid ${usd(now.paid)}</span>` : r.kind !== "open" ? `<span>✍ paid?</span>` : ""}`;
         const inner = `<img alt="" src="${thumbOf(r.p)}" loading="lazy"><span><span class="nm">${esc(now.name)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${r.st}">${STATUS_LABEL[r.st]}</span>${showMarks(r.c)}${money}<span>${r.p.book ? "💻 computer" : `#${r.p.n}`}${now.sku || skuFor(r.p, r.c) ? ` · ${esc(now.sku || skuFor(r.p, r.c))}` : ""}</span></span></span><span class="val">${val}</span>`;
         if (picking) {
           const ok = pickable(r), on = ok && picking.has(pickKey(r));
@@ -1131,6 +1224,8 @@ function drawSettings(m) {
   $("#sound").checked = prefs.sound;
   $("#awake").checked = prefs.awake;
   $("#awake").disabled = !("wakeLock" in navigator);
+  $("#hideSet").checked = Boolean(prefs.hide);
+  if (document.activeElement !== $("#feeSet")) $("#feeSet").value = feeToday() || "";
   const reading = computerAge != null && computerAge < (CLOUD ? 60 : 20);
   setHTML($("#connText"), CLOUD
     ? `Straight to Card Research Bot, from anywhere<small>Each picture goes through a private folder in your MJC cloud that only your computers can open — never the website — and is deleted the moment Card Research Bot has it. Works on any Wi-Fi or cell data; with no signal, pictures wait on this phone. ${reading ? `${esc(computerName || "Your computer")} is reading right now.` : "No computer is reading right now — pictures wait safely in your private cloud folder until one is open."}</small>`
@@ -1138,7 +1233,7 @@ function drawSettings(m) {
       ? `Straight to the computer, through Tailscale<small>Works anywhere while Tailscale is on, on this phone and the computer.${reading ? " It's reading right now." : " It isn't picking up right now — is Tailscale on, and Card Research Bot open?"}</small>`
       : `Home Wi-Fi, straight to the computer<small>Works on the same Wi-Fi as the computer.${reading ? " It's reading right now." : " It isn't picking up right now — is Card Research Bot open?"}</small>`);
   setHTML($("#queueText"), m.waiting ? `${plural(m.waiting, "picture")} waiting on this phone<small>${(navigator.onLine === false || sendTrouble === "no signal" || sendTrouble === "can't reach the computer") ? "They go by themselves when there's a signal." : sendTrouble ? `Upload trouble: ${esc(sendTrouble)}. It keeps trying by itself.` : "Sending now."}</small>` : "Nothing waiting on this phone");
-  setHTML($("#aboutText"), `What ＋ Add does<small>Cards that read cleanly go into the shared inventory from here. ⚠ ones wait for a check in Bulk scan on a computer. The website changes only from a computer. Lost this phone? On the computer: Bulk scan → 📱 Phone → New link.</small>`);
+  setHTML($("#aboutText"), `What ＋ Add does<small>Cards that read cleanly go into the shared inventory from here. ⚠ ones wait for a check in Bulk scan on a computer. The website changes only from a computer. Lost this phone? On the computer: Bulk scan → 📱 Phone → New link. Scanner ${PAGE_V}${updateTo ? ` — ${updateTo} is ready: close this page and open it again if it hasn't switched by itself` : " — it updates itself"}.</small>`);
 }
 function applyTheme() {
   const r = document.documentElement;
@@ -1172,11 +1267,13 @@ function openDetail(p) {
   let sureAny = false; // a ⚠ card here can go in with "It's right": the sheet's Paid box is for it too
   const cards = (p.cards || []).map((c, i) => {
     const st = cardStatus(p, c);
-    const why = edge(p, c) ? "At the edge of the picture — another card beside this one. It's left out: not counted, never added. Take its own picture if you want it." : c.have ? (c.have.cert ? `Already in inventory as ${c.have.sku} — the same slab (same PSA cert). It won't be added again.` : `You already have this card in this grade: ${c.have.sku}.`) : c.check ? `⚠ ${c.check}` : c.problem ? `${PROBLEM[c.problem] || c.problem} — retake it` : "";
+    const tw = st === "twin" ? twinOf(p, c, i) : null;
+    const why = tw ? `Already sold${tw.sku ? ` as ${tw.sku}` : ""}${tw.price != null ? ` for ${usd(tw.price)}` : ""} — this is a second scan of the same slab (same PSA cert). ✕ Remove it; nothing in inventory changes.` : edge(p, c) ? "At the edge of the picture — another card beside this one. It's left out: not counted, never added. Take its own picture if you want it." : c.have ? (c.have.cert ? `Already in inventory as ${c.have.sku} — the same slab (same PSA cert). It won't be added again.` : `You already have this card in this grade: ${c.have.sku}.`) : c.check ? `⚠ ${c.check}` : c.problem ? `${PROBLEM[c.problem] || c.problem} — retake it` : "";
     // where the value came from, and the way to check it by hand (3.24): the price page it was read off, eBay sold
     const page = priceLink(c.url), pay = payUp(c.value);
     const now = cardNow(p, c, i);
     const facts = [
+      now.status === "sold" ? offWords(now) : "",
       c.value == null && now.value == null && p.stage !== "reading" && !c.problem ? "No price found for this exact card — check eBay's sold listings." : "",
       c.value != null && c.matched ? `Value from the ${esc(c.grade || "raw")} sales of ${esc(c.matched)}.` : "",
       pay != null ? `Pay up to ${usd(pay)} (${prefs.buyPct}% of ${usd(c.value)}).` : "",
@@ -1189,7 +1286,7 @@ function openDetail(p) {
     ].filter(Boolean);
     // 3.27: in inventory → its four prices as the computer has them, and ✎ Edit (name, grade, value, sticker, sold, paid)
     const editing = sheetVals.edit?.i === i && now.inInv;
-    const four = now.inInv ? `<div class="four">${[["Guide", now.value], ["Sticker", now.list], ["Sold", now.status === "sold" ? now.sold : null], ["Paid", now.paid]].map(([k, v]) => `<span><small>${k}</small><b>${v == null ? "—" : usd(v)}</b></span>`).join("")}</div>` : "";
+    const four = now.inInv ? `<div class="four">${[["Guide", now.value], ["Sticker", now.list], ["Sold", now.status === "sold" ? now.sold : null], ["Paid", now.paid]].map(([k, v]) => `<span${k === "Paid" ? ' class="priv"' : ""}><small>${k}</small><b>${v == null ? "—" : usd(v)}</b></span>`).join("")}</div>` : "";
     const ev = editing ? sheetVals.edit.vals : null;
     const numIn = (k, label, ph = "") => `<label>${label}<input data-e="${k}" type="number" inputmode="decimal" min="0" step="0.01" placeholder="${ph}" value="${esc(ev[k] ?? "")}"></label>`;
     const editBox = editing ? `<div class="editBox">
@@ -1206,10 +1303,10 @@ function openDetail(p) {
     sureAny ||= canSure;
     const links = `<span class="links">${page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">Price page</a>` : ""}<a href="${esc(soldLink(c))}" target="_blank" rel="noopener noreferrer">eBay sold</a></span>`;
     const canEdit = now.inInv && !editing && !p.editAsk?.[i] && st !== "removed";
-    return `<div class="cardLine"><span class="nm">${esc(now.name)}</span><span class="val">${now.value == null ? "No price" : usd(now.value)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${now.sku ? `<span>${esc(now.sku)}</span>` : ""}${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>` : ""}${canDrop(p, c, i, st) ? `<button type="button" class="copy drop" data-drop="${i}">✕ Remove</button>` : ""}${canEdit ? `<button type="button" class="copy edit" data-edit="${i}">✎ Edit</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${four}${editBox}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" && st !== "removed" ? links : ""}</div>`;
+    return `<div class="cardLine"><span class="nm">${esc(now.name)}</span><span class="val">${now.value == null ? "No price" : usd(now.value)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${!now.inInv && now.list != null ? `<span>🏷 ${usd(now.list)}</span>` : ""}${now.sku ? `<span>${esc(now.sku)}</span>` : ""}${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>${now.list > 0 ? `<button type="button" class="copy sell" data-stick="${i}">Sold at ${usd(now.list)}</button>` : ""}${(now.list ?? now.value) != null ? `<button type="button" class="copy" data-cust="${i}">👁 Customer</button>` : ""}` : ""}${st === "sold" && now.inInv && !p.editAsk?.[i] ? `<button type="button" class="copy drop" data-unsell="${i}">↩ Undo sale</button>` : ""}${canDrop(p, c, i, st) ? `<button type="button" class="copy drop" data-drop="${i}">✕ Remove</button>` : ""}${canEdit ? `<button type="button" class="copy edit" data-edit="${i}">✎ Edit</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${four}${editBox}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" && st !== "removed" ? links : ""}</div>`;
   });
   const retakes = realProblems(p).map((x) => `<li>${esc(x.position || "The card")}: ${esc(PROBLEM[x.problem] || x.problem)}</li>`);
-  const n = (p.cards || []).filter((c, i) => trusted(c) && !sold(p, i) && !removedAt(p, c, i)).length;
+  const n = (p.cards || []).filter((c, i) => addable(p, c, i)).length;
   const drops = (p.cards || []).map((c, i) => i).filter((i) => canDrop(p, p.cards[i], i, cardStatus(p, p.cards[i])));
   const acts = [
     canAdd(p) || sureAny ? `<label class="sheetPaid">Paid $<input type="number" inputmode="decimal" min="0" step="0.01" id="sheetPaid" placeholder="optional — or later" value="${esc(sheetVals.paid)}"></label>` : "",
@@ -1534,6 +1631,8 @@ for (const el of [$("#just"), $("#strip"), $("#cardList"), $("#picGrid")]) el.on
     return draw();
   }
   // 3.29: the newest picture's next step — Sold (its price) or Bought (what was paid)
+  const jk = e.target.closest("[data-juststick]");
+  if (jk) return sellAt(byName(jk.dataset.pic), +jk.dataset.juststick, +jk.dataset.px);
   const js = e.target.closest("[data-justsell]");
   if (js) return openSell(byName(js.dataset.pic), +js.dataset.justsell);
   const jb = e.target.closest("[data-justbuy]");
@@ -1549,7 +1648,7 @@ $("#modeSeg").onclick = (e) => {
   const b = e.target.closest("[data-mode]");
   if (!b) return;
   setPref("mode", b.dataset.mode);
-  say(b.dataset.mode === "buy" ? "Buying — the next pictures are cards you're buying." : "Selling — the next pictures are cards you're selling.", "good");
+  say(b.dataset.mode === "stock" ? "Stock — the next pictures are cards you already own. Clean reads go into inventory by themselves." : b.dataset.mode === "buy" ? "Buying — the next pictures are cards you're buying." : "Selling — the next pictures are cards you're selling.", "good");
   draw();
 };
 $("#tab-history").onclick = (e) => {
@@ -1597,6 +1696,19 @@ $("#detailBody").onclick = async (e) => {
   if (e.target.closest("[data-dropall]") && p) {
     const all = (p.cards || []).map((c, i) => i).filter((i) => canDrop(p, p.cards[i], i, cardStatus(p, p.cards[i])));
     return twoTaps(`dropall|${p.name}`, `Tap again to take all ${all.length} off the list. Nothing in inventory changes.`, async () => { for (const i of all) await sendEdit(p, i, { remove: true }); });
+  }
+  // 3.30: sold at its sticker · the customer's screen · undo a sale
+  const stickBtn = e.target.closest("[data-stick]");
+  if (stickBtn && p) {
+    const i = +stickBtn.dataset.stick, now = cardNow(p, p.cards[i], i);
+    return twoTaps(`stick|${p.name}|${i}`, `Tap again: sold at its sticker, ${usd(now.list)} (${prefs.soldOn}, ${prefs.payment}).`, () => { $("#detail").close(); sellAt(p, i, now.list); });
+  }
+  const custBtn = e.target.closest("[data-cust]");
+  if (custBtn && p) return openCustomer([custItem(cardNow(p, p.cards[+custBtn.dataset.cust], +custBtn.dataset.cust))]);
+  const unsellBtn = e.target.closest("[data-unsell]");
+  if (unsellBtn && p) {
+    const i = +unsellBtn.dataset.unsell, now = cardNow(p, p.cards[i], i);
+    return twoTaps(`unsell|${p.name}|${i}`, `Tap again to undo the sale of ${now.sku} (${usd(now.sold)}): it goes back in stock and comes off today's sold.`, () => sendEdit(p, i, { unsell: true }));
   }
   const sellBtn = e.target.closest("[data-sell]");
   if (sellBtn && p) {
@@ -1654,7 +1766,8 @@ function saveEdit(p, i) {
   }
   return sendEdit(p, i, set);
 }
-async function sendEdit(p, i, set) {
+async function sendEdit(p, i, set, quiet = false) {
+  let sent = false;
   if (storeBefore("1.7.0")) return say("Changing a card from here comes with the MJC store's update (1.7.0), waiting on the store deploy on the computer. Until then, change it on the computer.", "bad");
   const c = p.cards[i], sku = cardNow(p, c, i).sku;
   try {
@@ -1666,7 +1779,8 @@ async function sendEdit(p, i, set) {
     p.askAt = Date.now();
     p.editAsk = { ...(p.editAsk || {}), [i]: { set, at: Date.now() } };
     sheetVals.edit = null;
-    say(set.remove ? (sku ? `Taking ${sku} out of inventory…` : "Off the list ✓") : `Saving the changes on ${sku}…`, "good");
+    sent = true;
+    if (!quiet) say(set.unsell ? `Undoing the sale of ${sku}…` : set.remove ? (sku ? `Taking ${sku} out of inventory…` : "Off the list ✓") : `Saving the changes on ${sku}…`, "good");
   } catch (err) {
     const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
     say(`Not saved: ${offline ? "no signal — press Save again when you have one (what you typed is still here)" : err.message}`, "bad");
@@ -1676,6 +1790,7 @@ async function sendEdit(p, i, set) {
     if ($("#detail").open) openDetail(p);
     poll();
   }
+  return sent;
 }
 
 // ---- Sell as a lot (3.27, Joseph: "I should be able to select all the cards we sold and then type in how much we sold
@@ -1687,8 +1802,12 @@ let picking = null; // the cards ticked for a lot ("picture|place"), while picki
 let lotPlan = null; // the lot being sold: { total, by, items: [{ key, price, sent }] } — kept while a send is unfinished
 let lotBy = null; // the split chosen on the sheet; null = the best one there is
 const pickKey = (r) => `${r.p.name}|${r.i}`;
-const pickable = (r) => canSell(r.p, r.c, r.st);
+const sellable = (r) => canSell(r.p, r.c, r.st);
+// 3.30: Select also takes cards already in inventory (sold ones too) — for Paid by…, What we paid… and the customer's
+// screen. A lot is the ticked cards that can be sold.
+const pickable = (r) => sellable(r) || (r.now.inInv && r.st !== "removed");
 const pickedRows = () => (lastModel || model()).rows.filter((r) => picking?.has(pickKey(r)) && pickable(r));
+const lotRows = () => pickedRows().filter(sellable);
 /** Which splits the ticked cards allow: by sticker when every one has a sticker, by value when every one has a value */
 function splitsFor(rows) {
   const out = [];
@@ -1699,7 +1818,7 @@ function splitsFor(rows) {
 }
 /** The lot's total over its cards, to the cent: each card's share by weight, the odd cents to the biggest remainders */
 function lotShares(rows, total, by) {
-  const w = rows.map((r) => (by === "sticker" ? r.now.list : by === "value" ? r.now.value : 1) || 0);
+  const w = rows.map((r) => (by === "sold" ? r.now.sold : by === "sticker" ? r.now.list : by === "value" ? r.now.value : 1) || 0);
   const sum = w.reduce((a, b) => a + b, 0), cents = Math.round(total * 100);
   if (!(cents > 0) || !(sum > 0)) return rows.map(() => 0);
   const exact = w.map((x) => (cents * x) / sum), out = exact.map(Math.floor);
@@ -1709,17 +1828,26 @@ function lotShares(rows, total, by) {
 }
 function drawLotBar(m) {
   const bar = $("#lotBar");
-  const on = Boolean(picking) && prefs.tab === "cards";
+  // (3.30: side by side on a wide screen — an iPad held sideways — the tab is "scan" with Cards next to it; the bar
+  // never showed there, so Select did nothing on a sideways iPad)
+  const on = Boolean(picking) && (prefs.tab === "cards" || twoUp());
   bar.hidden = !on;
   if (!on) return;
-  const rows = pickedRows(), worth = rows.reduce((n, r) => n + (r.now.value || 0), 0), stick = rows.reduce((n, r) => n + (r.now.list || 0), 0);
-  $("#lotBtn").textContent = rows.length >= 2 ? `Sell ${rows.length} cards as a lot` : "Tick the cards sold together";
+  const all = pickedRows(), rows = all.filter(sellable), worth = rows.reduce((n, r) => n + (r.now.value || 0), 0), stick = rows.reduce((n, r) => n + (r.now.list || 0), 0);
+  const soldN = all.filter((r) => r.st === "sold" && r.now.inInv).length, invN = all.filter((r) => r.now.inInv && r.st !== "removed").length;
+  $("#lotBtn").textContent = rows.length >= 2 ? `Sell ${rows.length} cards as a lot — or check an offer` : "Tick the cards sold together";
   $("#lotBtn").disabled = rows.length < 2;
-  $("#lotNote").textContent = rows.length ? `${plural(rows.length, "card")} ticked${stick ? ` · stickers ${usd(stick)}` : ""}${worth ? ` · worth ${usd(worth)}` : ""}. Done (top) stops picking.` : `Tick each card that went in the lot (${m.rows.filter(pickable).length} can be sold). Done (top) stops picking.`;
+  $("#lotMore").hidden = !all.length;
+  $("#lotShowBtn").hidden = !rows.length;
+  $("#lotPayBtn").hidden = !soldN;
+  $("#lotPayBtn").textContent = `Paid by… (${soldN})`;
+  $("#lotCostBtn").hidden = !invN;
+  $("#lotCostBtn").textContent = `What we paid… (${invN})`;
+  $("#lotNote").textContent = all.length ? `${plural(all.length, "card")} ticked${rows.length && stick ? ` · stickers ${usd(stick)}` : ""}${rows.length && worth ? ` · worth ${usd(worth)}` : ""}. Done (top) stops picking.` : `Tick cards. Sold together → Sell as a lot (${m.rows.filter(sellable).length} can be sold). Sold or in inventory → Paid by… / What we paid…. Done (top) stops picking.`;
   document.documentElement.style.setProperty("--dock", `${bar.offsetHeight}px`);
 }
 function drawLot() {
-  const rows = lotPlan ? lotPlan.items.map((x) => ({ ...x, r: (lastModel || model()).rows.find((r) => pickKey(r) === x.key) })).filter((x) => x.r) : pickedRows().map((r) => ({ key: pickKey(r), r }));
+  const rows = lotPlan ? lotPlan.items.map((x) => ({ ...x, r: (lastModel || model()).rows.find((r) => pickKey(r) === x.key) })).filter((x) => x.r) : lotRows().map((r) => ({ key: pickKey(r), r }));
   const total = lotPlan ? lotPlan.total : Math.round((parseFloat($("#lotTotal").value) || 0) * 100) / 100;
   const ways = splitsFor(rows.map((x) => x.r));
   const by = lotPlan ? lotPlan.by : ways.includes(lotBy) ? lotBy : ways[0];
@@ -1735,9 +1863,11 @@ function drawLot() {
   $("#lotGo").textContent = lotPlan ? `Send the rest (${lotPlan.items.filter((x) => !x.sent).length})` : total > 0 ? `Sell the lot for ${usd(total)}` : "Sell";
   $("#lotFine").textContent = "Each card comes out of inventory as its own sale with its share (a card not in inventory goes in and out in one go). What you paid can go in later: tap a card → ✎ Edit → Paid.";
   $("#lotTotal").disabled = Boolean(lotPlan);
+  // 3.30 Offer check: the total typed, against the stickers, the price guide and what was paid — before saying yes
+  setHTML($("#lotVerdict"), verdictHTML(rows.map((x) => x.r), total));
 }
 function openLot() {
-  const rows = pickedRows();
+  const rows = lotRows();
   if (rows.length < 2) return say("Tick at least two cards for a lot.", "bad");
   if (storeBefore("1.5.0")) return say("Selling from here comes with the MJC store's update, waiting on the store deploy on the computer.", "bad");
   if (!lotPlan) $("#lotTotal").value = "";
@@ -1748,7 +1878,7 @@ function openLot() {
 async function sendLot(e) {
   e.preventDefault();
   if (!lotPlan) {
-    const rows = pickedRows(), total = Math.round((parseFloat($("#lotTotal").value) || 0) * 100) / 100;
+    const rows = lotRows(), total = Math.round((parseFloat($("#lotTotal").value) || 0) * 100) / 100;
     const ways = splitsFor(rows), by = ways.includes(lotBy) ? lotBy : ways[0];
     if (rows.length < 2) return say("Tick at least two cards for a lot.", "bad");
     if (!(total > 0)) { say("Type what the lot sold for.", "bad"); return $("#lotTotal").focus(); }
@@ -1764,7 +1894,7 @@ async function sendLot(e) {
     const p = byName(name), c = p?.cards?.[idx];
     if (!c || sold(p, idx)) { x.sent = true; continue; }
     try {
-      const r = await api(API.add, json({ kind: "sell", typed: false, pic: p.name, i: idx, names: [], by: prefs.who, price: x.price, soldOn: prefs.soldOn, payment: prefs.payment, buyer: "", cards: [{ name: c.name, grade: c.grade, value: c.value ?? null, url: c.url || "" }], data: { lot: { total: lotPlan.total, n: all, by: lotPlan.by } } }));
+      const r = await api(API.add, json({ kind: "sell", typed: false, pic: p.name, i: idx, names: [], by: prefs.who, price: x.price, soldOn: prefs.soldOn, payment: prefs.payment, buyer: "", ...(liveSku(p, c, idx) ? { sku: liveSku(p, c, idx) } : {}), cards: [{ name: c.name, grade: c.grade, value: c.value ?? null, url: c.url || "", ...(c.cert ? { cert: c.cert } : {}) }], data: { lot: { total: lotPlan.total, n: all, by: lotPlan.by } } }));
       const j = await r.json().catch(() => ({}));
       if (r.status === 401) linkGone = true;
       if (CLOUD && r.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("the MJC store needs its update for Sell (run the store deploy on the computer)");
@@ -1795,9 +1925,9 @@ async function sendLot(e) {
 $("#pickBtn").onclick = () => {
   picking = picking ? null : new Set();
   lotPlan = null;
-  if (picking && prefs.filter !== "all" && prefs.filter !== "added") setPref("filter", "all");
+  if (picking && !["all", "added", "sold", "bought"].includes(prefs.filter)) setPref("filter", "all");
   draw();
-  if (picking) say("Tick the cards sold together, then Sell as a lot.");
+  if (picking) say("Tick cards: sell them as a lot (or check an offer), show a customer the price, or set how they were paid and what you paid.");
 };
 $("#lotBtn").onclick = openLot;
 $("#lotForm").onsubmit = sendLot;
@@ -1844,21 +1974,25 @@ async function saveCost(p, i) {
 const SELL_WHERE = ["Card show", "Local / cash", "Facebook", "Whatnot", "eBay", "Other"];
 const SELL_PAY = ["Cash", "Card", "Venmo", "PayPal", "Cash App", "Zelle", "Trade", "Other"];
 let selling = null; // { p, i } a read card · { typed: true, kind: "sell" | "add" } a typed one
-const canSell = (p, c, st) => Boolean(c.name) && !p.typed && !p.backOf && ["read", "added"].includes(p.stage) && !["replaced", "sold", "selling", "retake", "edge", "removed"].includes(st);
+// 3.30: a typed card or one from the computer's book sells too once it's in stock (by its inventory number); a second
+// scan of a sold slab never does
+const canSell = (p, c, st) => Boolean(c.name) && (!p.typed || (st === "added" && Boolean(skuOf(p, c)))) && !p.backOf && ["read", "added"].includes(p.stage) && !["replaced", "sold", "selling", "retake", "edge", "removed", "twin"].includes(st);
 const optsHTML = (list, cur) => list.map((x) => `<button type="button" role="radio" data-v="${esc(x)}" aria-checked="${x === cur}">${esc(x)}</button>`).join("");
 function drawSell() {
   const typed = Boolean(selling.typed), kind = typed ? selling.kind : "sell";
-  const c = typed ? null : selling.p.cards[selling.i];
+  const c = typed || selling.found ? null : selling.p.cards[selling.i];
+  // 3.30: the card as it stands — its inventory row when it has one (its sticker), else what was read; or the row
+  // Find in my inventory brought
+  const now = selling.found ? { ...selling.found, paid: null } : c ? cardNow(selling.p, c, selling.i) : null;
   $("#sellTitle").textContent = typed ? "Type a card" : "Sell";
   $("#typedFields").hidden = !typed;
   $("#sellCard").hidden = typed;
-  if (c) setHTML($("#sellCard"), `<span class="nm">${esc(c.name)}</span><span class="meta">${gradeChip(c.grade)}<span>${c.value != null ? `worth ${usd(c.value)}` : "No price"}</span>${c.have?.sku ? `<span>in stock: ${esc(c.have.sku)}</span>` : ""}</span>`);
+  if (now) setHTML($("#sellCard"), `<span class="nm">${esc(now.name)}</span><span class="meta">${gradeChip(now.grade)}<span>${now.value != null ? `worth ${usd(now.value)}` : "No price"}</span>${now.list != null ? `<span>🏷 sticker ${usd(now.list)}</span>` : ""}${now.sku ? `<span>${esc(now.sku)}</span>` : c?.have?.sku ? `<span>in stock: ${esc(c.have.sku)}</span>` : ""}</span>`);
   for (const b of $$("#tKind [data-kind]")) b.setAttribute("aria-checked", String(b.dataset.kind === kind));
   $("#priceLabel").textContent = kind === "sell" ? "Sold for $" : "Paid $";
   $("#sellPrice").placeholder = kind === "sell" ? "0.00" : "optional";
   $("#sellMore").hidden = kind !== "sell";
-  const v = c?.value;
-  setHTML($("#sellQuick"), kind === "sell" && v ? [100, 90, 80].map((pct) => { const x = Math.round(v * pct) / 100; return `<button type="button" data-q="${x}">${pct === 100 ? "Value" : `${pct}%`} ${usd(x)}</button>`; }).join("") : "");
+  setHTML($("#sellQuick"), kind === "sell" && now ? quickChips(now) : "");
   setHTML($("#sellWhere"), optsHTML(SELL_WHERE, prefs.soldOn));
   setHTML($("#sellPay"), optsHTML(SELL_PAY, prefs.payment));
   const price = parseFloat($("#sellPrice").value) || 0;
@@ -1866,6 +2000,7 @@ function drawSell() {
   $("#sellFine").textContent = kind === "sell"
     ? "In inventory, it comes out of stock; if not, it goes in and out in one go. What you paid for it can be filled in later on the computer (✍ Cost to fill in)."
     : "Leave Paid empty to fill it in later on the computer (✍ Cost to fill in).";
+  drawSellVerdict();
 }
 function openSell(p, i) {
   selling = { p, i };
@@ -1875,7 +2010,7 @@ function openSell(p, i) {
   setTimeout(() => $("#sellPrice").focus(), 60);
 }
 function openType() {
-  selling = { typed: true, kind: prefs.mode === "buy" ? "add" : "sell" };
+  selling = { typed: true, kind: prefs.mode === "sell" ? "sell" : "add" };
   $("#sellForm").reset();
   findState = { q: "", results: [], picked: null, busy: false, error: null, fixed: null, seq: findState.seq + 1 };
   drawFind();
@@ -1889,6 +2024,7 @@ async function sendSell(e) {
   const f = $("#sellForm"), typed = Boolean(selling.typed), kind = typed ? selling.kind : "sell";
   const price = Math.round((parseFloat($("#sellPrice").value) || 0) * 100) / 100;
   if (kind === "sell" && !(price > 0)) { say("Type what it sold for.", "bad"); return $("#sellPrice").focus(); }
+  if (selling.found) return sellFound(selling.found, price, f.elements.buyer.value.replace(/\s+/g, " ").trim());
   let p = selling.p, i = selling.i, desc;
   if (typed) {
     const name = f.elements.name.value.replace(/\s+/g, " ").trim();
@@ -1896,13 +2032,15 @@ async function sendSell(e) {
     const picked = findState.picked != null ? findState.results[findState.picked] : null;
     desc = { name, grade: f.elements.grade.value.replace(/\s+/g, " ").trim() || "Raw", cert: f.elements.cert.value.replace(/\D/g, ""), value: null, ...(picked ? { url: picked.url } : {}) };
     const n = ++card;
-    p = { name: `phone-${session}-${String(n).padStart(4, "0")}-s.jpg`, n, side: "s", typed: true, stage: "sent", cards: [{ name: desc.name, grade: desc.grade, value: null }], at: Date.now(), mode: kind === "sell" ? "sell" : "buy" };
+    p = { name: `phone-${session}-${String(n).padStart(4, "0")}-s.jpg`, n, side: "s", typed: true, stage: "sent", cards: [{ name: desc.name, grade: desc.grade, value: null }], at: Date.now(), mode: kind === "sell" ? "sell" : prefs.mode === "stock" ? "stock" : "buy" };
     i = 0;
   } else {
     const c = p.cards[i];
     desc = { name: c.name, grade: c.grade, value: c.value ?? null, url: c.url || "" };
   }
   const body = { kind, typed, pic: p.name, i, cards: [desc], names: [], by: prefs.who };
+  // 3.30: a card that has its own row goes by its inventory number (that row and no other); its cert rides along
+  if (!typed) { const c0 = p.cards[i], sku = liveSku(p, c0, i); if (sku) body.sku = sku; if (c0.cert) desc.cert = c0.cert; }
   if (kind === "sell") Object.assign(body, { price, soldOn: prefs.soldOn, payment: prefs.payment, buyer: f.elements.buyer.value.replace(/\s+/g, " ").trim() });
   else body.paid = price;
   $("#sellGo").disabled = true;
@@ -1976,22 +2114,23 @@ async function runFind(q) {
   drawFind();
 }
 /** Through the store: the search goes as an ask; the computer's answer comes back in this session's status */
-async function findThroughStore(q, seq) {
+async function findThroughStore(q, seq, mine = false) {
+  const st = () => (mine ? mineState : findState); // 3.30: the same search carries Find in my inventory
   const pic = `phone-${session}-${90000 + Math.floor(Math.random() * 9999)}-s.jpg`;
-  const res = await api(API.add, json({ kind: "find", pic, q, names: [], by: prefs.who }));
+  const res = await api(API.add, json({ kind: "find", pic, q, names: [], by: prefs.who, ...(mine ? { data: { mine: true } } : {}) }));
   const j = await res.json().catch(() => ({}));
   if (res.status === 401) linkGone = true;
   if (res.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("Search needs the MJC store's update (run the store deploy on the computer).");
   if (!res.ok) throw new Error(j.error || `The store said ${res.status}`);
   const end = Date.now() + 30000;
-  while (Date.now() < end && seq === findState.seq) {
+  while (Date.now() < end && seq === st().seq) {
     await new Promise((ok) => setTimeout(ok, 1500));
     const r = await api(API.status(session)).catch(() => null);
     const s = r?.ok ? (await r.json().catch(() => ({}))).pictures?.[pic] : null;
     if (s?.find) return s.find;
   }
-  if (seq !== findState.seq) return { results: [] };
-  throw new Error(computerAge == null || computerAge > 60 ? "No computer is open to search. Keep what you typed — it still goes in, and the computer prices it later." : "The computer didn't answer in time — press Find again.");
+  if (seq !== st().seq) return { results: [], mine: [] };
+  throw new Error(computerAge == null || computerAge > 60 ? (mine ? "No computer is open to look in inventory — open Card Research Bot on one." : "No computer is open to search. Keep what you typed — it still goes in, and the computer prices it later.") : "The computer didn't answer in time — press Find again.");
 }
 $("#tName").oninput = () => {
   if (findState.picked != null) { findState.picked = null; drawFind(); }
@@ -2013,12 +2152,398 @@ $("#tResults").onclick = (e) => {
 $("#sellForm").onsubmit = sendSell;
 
 $("#sellCancel").onclick = () => $("#sellSheet").close();
-$("#sellPrice").oninput = () => { const price = parseFloat($("#sellPrice").value) || 0; if (!$("#sellMore").hidden) $("#sellGo").textContent = price > 0 ? `Sell for ${usd(price)}` : "Sell"; };
+$("#sellPrice").oninput = () => { const price = parseFloat($("#sellPrice").value) || 0; if (!$("#sellMore").hidden) $("#sellGo").textContent = price > 0 ? `Sell for ${usd(price)}` : "Sell"; drawSellVerdict(); };
 $("#sellQuick").onclick = (e) => { const b = e.target.closest("[data-q]"); if (b) { $("#sellPrice").value = b.dataset.q; $("#sellPrice").oninput(); } };
 $("#tKind").onclick = (e) => { const b = e.target.closest("[data-kind]"); if (b && selling?.typed) { selling.kind = b.dataset.kind; drawSell(); } };
 $("#sellWhere").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) { setPref("soldOn", b.dataset.v); drawSell(); } };
 $("#sellPay").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) { setPref("payment", b.dataset.v); drawSell(); } };
 $("#sellSheet").addEventListener("close", () => { selling = null; });
+
+// ---------------------------------------------------------------- 3.30: the show desk (12/05, Joseph at a card show:
+// "make this the most elite high value management system"). Everything here rides what was already there — the same
+// asks to the computer, the same inventory rows, the same sale — so the computer stays the one record of the day.
+
+// ---- prices against the sticker and the guide
+const offPct = (now) => (now.list > 0 && now.sold != null ? Math.round((now.sold / now.list - 1) * 100) : null);
+/** On a sold card's row: how far from its sticker it went */
+const offSticker = (now) => { const p = offPct(now); return p == null ? "" : p === 0 ? " · at 🏷" : ` · ${p > 0 ? "+" : "−"}${Math.abs(p)}% vs 🏷`; };
+const offWords = (now) => { const p = offPct(now); return p == null ? "" : p === 0 ? `Sold at its sticker (${usd(now.list)}).` : `Sold ${Math.abs(p)}% ${p > 0 ? "over" : "under"} its sticker (${usd(now.list)}).`; };
+/** The Sell sheet's one-tap prices: the sticker and 10% / 20% off it (whole dollars from $20 up), the price guide */
+function quickChips(now) {
+  const r2 = (x) => Math.round(x * 100) / 100, whole = (x) => (x >= 20 ? Math.round(x) : r2(x));
+  const chips = [];
+  if (now.list > 0) chips.push([now.list, `🏷 Sticker ${usd(now.list)}`], [whole(now.list * 0.9), `−10% ${usd(whole(now.list * 0.9))}`], [whole(now.list * 0.8), `−20% ${usd(whole(now.list * 0.8))}`]);
+  if (now.value > 0) {
+    chips.push([r2(now.value), `Guide ${usd(r2(now.value))}`]);
+    if (!(now.list > 0)) chips.push([r2(now.value * 0.9), `90% ${usd(r2(now.value * 0.9))}`], [r2(now.value * 0.8), `80% ${usd(r2(now.value * 0.8))}`]);
+  }
+  return chips.map(([x, label]) => `<button type="button" data-q="${x}">${label}</button>`).join("");
+}
+/**
+ * Offer check: a buyer names a price for one card or a stack — what that is against the stickers and the price
+ * guide, and what's left after what was paid, before saying yes. Only what is known for every card is compared.
+ */
+function verdictHTML(rows, total) {
+  if (!(total > 0) || !rows.length) return "";
+  const cents = (n) => Math.round(n * 100) / 100, sum = (f) => cents(rows.reduce((n, r) => n + (f(r) || 0), 0));
+  const stick = rows.every((r) => r.now.list > 0) ? sum((r) => r.now.list) : 0, guide = rows.every((r) => r.now.value > 0) ? sum((r) => r.now.value) : 0;
+  const paidAll = rows.every((r) => r.now.paid != null), paid = sum((r) => r.now.paid);
+  const pct = (a, b) => Math.round((a / b) * 100);
+  const out = [];
+  if (stick) out.push(`<span class="${total >= stick ? "ok" : total >= stick * 0.8 ? "" : "low"}"><b>${pct(total, stick)}%</b> of ${rows.length > 1 ? "the stickers" : "the sticker"} (${usd(stick)})${total < stick ? ` · ${usd(cents(stick - total))} off` : ""}</span>`);
+  if (guide) out.push(`<span class="${total >= guide * 0.9 ? "ok" : total >= guide * 0.7 ? "" : "low"}"><b>${pct(total, guide)}%</b> of the price guide (${usd(guide)})</span>`);
+  if (paidAll && paid > 0) out.push(`<span class="priv ${total >= paid ? "ok" : "low"}">${total >= paid ? "profit" : "loss"} <b>${usd(Math.abs(cents(total - paid)))}</b> on ${usd(paid)} paid</span>`);
+  else if (rows.some((r) => r.now.inInv && r.now.paid == null)) out.push(`<span>what you paid isn't in for ${rows.length > 1 ? "all of them" : "it"} yet (✍)</span>`);
+  return out.join("");
+}
+function drawSellVerdict() {
+  const el = $("#sellVerdict");
+  if (!selling || selling.typed || $("#sellMore").hidden) return void setHTML(el, "");
+  const now = selling.found ? { ...selling.found, paid: null, inInv: true } : cardNow(selling.p, selling.p.cards[selling.i], selling.i);
+  setHTML(el, verdictHTML([{ now }], Math.round((parseFloat($("#sellPrice").value) || 0) * 100) / 100));
+}
+
+// ---- one tap: sold at its sticker (or a price given) — the same Sell, where and how it was paid as last time
+async function sellAt(p, i, price) {
+  const c = p?.cards?.[i];
+  if (!c || sold(p, i) || !(price > 0)) return;
+  if (storeBefore("1.5.0")) return say("Selling from here comes with the MJC store's update, waiting on the store deploy on the computer.", "bad");
+  const sku = liveSku(p, c, i);
+  try {
+    const r = await api(API.add, json({ kind: "sell", typed: false, pic: p.name, i, names: [], by: prefs.who, price, soldOn: prefs.soldOn, payment: prefs.payment, buyer: "", ...(sku ? { sku } : {}), cards: [{ name: c.name, grade: c.grade, value: c.value ?? null, url: c.url || "", ...(c.cert ? { cert: c.cert } : {}) }] }));
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) linkGone = true;
+    if (!r.ok) throw new Error(j.error || `The computer said ${r.status}`);
+    p.askAt = Date.now();
+    p.selling = { ...(p.selling || {}), [i]: { price, at: Date.now() } };
+    say(`Sold for ${usd(price)} (${prefs.soldOn}, ${prefs.payment}) — recording it. A slip? Tap the card → ↩ Undo sale.`, "good");
+  } catch (err) {
+    const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
+    say(`Not sent: ${offline ? "no signal — tap it again when you have one" : err.message}`, "bad");
+  } finally {
+    save();
+    draw();
+    poll();
+  }
+}
+
+// ---- Find in my inventory (Joseph: "scan them out when people purchase them"): a card by its name, its inventory
+// number or its PSA cert — typed, or from a Bluetooth barcode scanner (it types the number and presses Enter). The
+// cards this iPad already lists show at once; the computer answers with the whole inventory. Sell takes that exact
+// row out of stock, by its number.
+let mineState = { q: "", rows: [], busy: false, error: null, seq: 0 };
+const mineLocal = (q) => (lastModel || model()).rows.filter((r) => r.now.inInv && r.st !== "removed" && matches(r, q.toLowerCase())).slice(0, 8)
+  .map((r) => ({ sku: r.now.sku, name: r.now.name, grade: r.now.grade || "Raw", value: r.now.value, list: r.now.list, status: r.now.status === "sold" ? "sold" : "in_stock", sold: r.now.sold, cert: certAt(r.p, r.c, r.i), loc: r.now.loc || "" }));
+const localRow = (sku) => (lastModel || model()).rows.find((r) => r.now.inInv && r.now.sku === sku);
+/** The name the day's book gives a card's entry (CRB-0018 → …-80018-s.jpg), so the computer's answer lands on it */
+const bookPic = (sku) => `phone-${session}-${/^\D*\d+$/.test(sku) ? 80000 + (parseInt(String(sku).replace(/\D/g, ""), 10) % 10000) : 50000 + Math.floor(Math.random() * 9999)}-s.jpg`;
+function drawMine() {
+  const s = mineState;
+  setHTML($("#fResults"), `${s.rows.map((x, k) => {
+    const gone = x.status === "sold", r = localRow(x.sku), busyX = foundBusy(x.sku) || Boolean(r && r.st === "selling");
+    const px = x.list != null ? `🏷 ${usd(x.list)}` : x.value != null ? usd(x.value) : "";
+    const acts = gone ? "" : busyX ? `<span class="set">Sale sent — recording it…</span>`
+      : `<span class="acts"><button type="button" class="copy sell" data-msell="${k}">Sell</button>${x.list > 0 ? `<button type="button" class="copy sell" data-mstick="${k}">Sold at ${usd(x.list)}</button>` : ""}<button type="button" class="copy" data-mcust="${k}">👁 Customer</button></span>`;
+    return `<div class="mine${gone ? " gone" : ""}"><span class="nm">${esc(x.name)}</span><span class="px">${px}</span><span class="set">${esc([x.grade, x.sku, x.loc, gone ? `sold ${usd(x.sold)}${x.on ? ` · ${x.on}` : ""}` : "in stock"].filter(Boolean).join(" · "))}</span>${acts}</div>`;
+  }).join("")}${s.busy ? `<p class="note">Looking in inventory on the computer…</p>` : s.error ? `<p class="note">${esc(s.error)}</p>` : !s.rows.length && s.q ? `<p class="note">Nothing in inventory for “${esc(s.q)}”.</p>` : ""}`);
+}
+async function runMine(given, auto = false) {
+  const q = String(given || "").replace(/\s+/g, " ").trim();
+  if (!q) return;
+  const seq = ++mineState.seq;
+  Object.assign(mineState, { q, busy: !storeBefore("1.7.0"), error: null, rows: mineLocal(q) });
+  drawMine();
+  if (!mineState.busy) return;
+  try {
+    let found;
+    if (CLOUD) found = (await findThroughStore(q.length < 3 ? `sku ${q}` : q, seq, true)).mine;
+    else {
+      const res = await api(`/api/scan/find?mine=1&q=${encodeURIComponent(q)}`);
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || `The computer said ${res.status}`);
+      found = j.mine;
+    }
+    if (seq !== mineState.seq) return;
+    // the computer's rows are the truth; a card only this iPad knows stays under them
+    const have = new Set((found || []).map((x) => x.sku));
+    Object.assign(mineState, { busy: false, rows: [...(found || []), ...mineState.rows.filter((x) => !have.has(x.sku))].slice(0, 10) });
+  } catch (err) {
+    if (seq !== mineState.seq) return;
+    const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
+    Object.assign(mineState, { busy: false, error: mineState.rows.length ? `${offline ? "No signal" : err.message} — these are the cards this iPad already lists.` : offline ? "No signal — try again when you have one." : err.message });
+  }
+  drawMine();
+  // a barcode scan (a number or a cert that is one card in stock): straight to its Sell
+  const live = mineState.rows.filter((x) => x.status !== "sold");
+  if (auto && /^[a-z]{0,5}[- ]?\d+$/i.test(q) && mineState.rows.length === 1 && live.length === 1 && !foundBusy(live[0].sku)) openSellFound(live[0]);
+}
+function openMine() {
+  mineState = { q: "", rows: [], busy: false, error: null, seq: mineState.seq + 1 };
+  $("#fQ").value = "";
+  drawMine();
+  if (!$("#findSheet").open) $("#findSheet").showModal();
+  setTimeout(() => $("#fQ").focus(), 60);
+}
+function openSellFound(x) {
+  if (x.status === "sold") return say(`${x.sku} is already sold.`, "bad");
+  const r = localRow(x.sku);
+  $("#findSheet").close();
+  if (r && canSell(r.p, r.c, r.st)) return openSell(r.p, r.i);
+  if (storeBefore("1.5.0")) return say("Selling from here comes with the MJC store's update, waiting on the store deploy on the computer.", "bad");
+  selling = { found: x };
+  $("#sellForm").reset();
+  drawSell();
+  $("#sellSheet").showModal();
+  setTimeout(() => $("#sellPrice").focus(), 60);
+}
+/** A sale of a card this iPad has no picture of: by its number; it shows up here through the day's book */
+async function sellFound(x, price, buyer = "") {
+  if (!(price > 0)) return;
+  const r = localRow(x.sku);
+  if (r && canSell(r.p, r.c, r.st)) return sellAt(r.p, r.i, price);
+  const pic = bookPic(x.sku);
+  $("#sellGo").disabled = true;
+  try {
+    const res = await api(API.add, json({ kind: "sell", typed: false, pic, i: 0, names: [], by: prefs.who, price, soldOn: prefs.soldOn, payment: prefs.payment, buyer, sku: x.sku, cards: [{ name: x.name, grade: x.grade || "Raw", value: x.value ?? null, ...(x.cert ? { cert: x.cert } : {}) }] }));
+    const j = await res.json().catch(() => ({}));
+    if (res.status === 401) linkGone = true;
+    if (!res.ok) throw new Error(j.error || `The computer said ${res.status}`);
+    foundAsks[pic] = { sku: x.sku, price, at: Date.now() };
+    if ($("#sellSheet").open) $("#sellSheet").close();
+    say(`${x.sku} sold for ${usd(price)} (${prefs.soldOn}, ${prefs.payment}) — recording it.`, "good");
+  } catch (err) {
+    const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
+    say(`Not sent: ${offline ? "no signal — press it again when you have one" : err.message}`, "bad");
+  } finally {
+    $("#sellGo").disabled = false;
+    drawMine();
+    poll();
+  }
+}
+$("#findForm").onsubmit = (e) => { e.preventDefault(); runMine($("#fQ").value, true); };
+$("#fClose").onclick = () => $("#findSheet").close();
+$("#fResults").onclick = (e) => {
+  const pickOf = (attr) => { const b = e.target.closest(`[data-${attr}]`); return b ? mineState.rows[+b.dataset[attr]] : null; };
+  const s = pickOf("msell"), k = pickOf("mstick"), cu = pickOf("mcust");
+  if (s) return openSellFound(s);
+  if (k) return twoTaps(`mstick|${k.sku}`, `Tap again: ${k.sku} sold at its sticker, ${usd(k.list)}.`, () => sellFound(k, k.list));
+  if (cu) return openCustomer([{ name: cu.name, grade: cu.grade, price: cu.list ?? cu.value ?? null }]);
+};
+$("#upFind").onclick = () => { $("#uploadSheet").close(); openMine(); };
+$("#findBtn").onclick = openMine;
+
+// ---- Customer screen: the card and its price, big, with none of the shop's numbers — turn the iPad around
+const custItem = (now) => ({ name: now.name, grade: now.grade, price: now.list ?? now.value ?? null });
+function openCustomer(items) {
+  if (!items.length) return;
+  const g = (x) => (x.grade && !/^raw$/i.test(x.grade) ? x.grade : "");
+  const priced = items.filter((x) => x.price != null), total = Math.round(priced.reduce((n, x) => n + x.price, 0) * 100) / 100;
+  setHTML($("#custBody"), items.length === 1
+    ? `<p class="cName">${esc(items[0].name)}</p>${g(items[0]) ? `<p class="cGrade">${esc(g(items[0]))}</p>` : ""}<p class="cPrice">${items[0].price != null ? usd(items[0].price) : "Ask"}</p>`
+    : `<div class="cList">${items.map((x) => `<div><span>${esc(x.name)}${g(x) ? ` <small>${esc(g(x))}</small>` : ""}</span><b>${x.price != null ? usd(x.price) : "ask"}</b></div>`).join("")}</div><p class="cGrade">${plural(items.length, "card")}${priced.length < items.length ? ` · ${priced.length} priced` : ""}</p><p class="cPrice">${usd(total)}</p>`);
+  $("#custSheet").showModal();
+}
+$("#custSheet").onclick = () => $("#custSheet").close();
+
+// ---- 👁 Hide money: the day's totals and what was paid blur, for when a customer can see the screen
+function setHide(on) {
+  setPref("hide", Boolean(on));
+  document.body.classList.toggle("hideMoney", Boolean(on));
+  draw();
+  say(on ? "Money is hidden: the day's totals and what you paid are blurred. Stickers stay." : "Money is showing again.");
+}
+$("#hideSet").onchange = (e) => setHide(e.target.checked);
+$("#feeSet").onchange = (e) => {
+  const amt = Math.round((parseFloat(e.target.value) || 0) * 100) / 100;
+  setPref("fee", amt > 0 ? { amt, day: dayKey() } : null);
+  say(amt > 0 ? `Table fee ${usd(amt)}: Net today counts it.` : "No table fee today.", "good");
+  draw();
+};
+
+// ---- Day report: the show on one sheet — by how it was paid, against the stickers, the biggest sale — to share as
+// text or as a spreadsheet file
+function reportOf(m) {
+  const cents = (n) => Math.round(n * 100) / 100, sum = (a, f) => cents(a.reduce((n, r) => n + (f(r) || 0), 0));
+  const sales = m.rows.filter((r) => r.kind === "sold"), buys = m.rows.filter((r) => r.kind === "bought");
+  const byPay = {};
+  for (const r of sales) {
+    const k = r.now.pay || (r.st === "selling" ? "Being recorded" : "Not set");
+    byPay[k] = { n: (byPay[k]?.n || 0) + 1, amt: cents((byPay[k]?.amt || 0) + (r.now.sold || 0)) };
+  }
+  const st = sales.filter((r) => r.now.list > 0 && r.now.sold != null), gd = sales.filter((r) => r.now.value > 0 && r.now.sold != null);
+  const top = [...sales].sort((a, b) => (b.now.sold || 0) - (a.now.sold || 0))[0] || null;
+  return { sales, buys, byPay, top, fee: m.fee, net: cents(m.soldTotal - m.boughtTotal - m.fee),
+    stN: st.length, stSold: sum(st, (r) => r.now.sold), stList: sum(st, (r) => r.now.list),
+    gdN: gd.length, gdSold: sum(gd, (r) => r.now.sold), gdGuide: sum(gd, (r) => r.now.value) };
+}
+const signedUsd = (v) => `${v < 0 ? "−" : ""}${usd(Math.abs(v))}`;
+function reportLines(m) {
+  const d = reportOf(m), pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : "—");
+  const lines = [
+    ["Sold", `${usd(m.soldTotal)} · ${plural(m.counts.sold, "card")}`],
+    ...Object.entries(d.byPay).sort((a, b) => b[1].amt - a[1].amt).map(([k, v]) => [`  ${k}`, `${usd(v.amt)} · ${v.n}`]),
+    ["Bought", `${usd(m.boughtTotal)} · ${plural(m.boughtN, "card")}`],
+    ...(d.fee ? [["Table fee", usd(d.fee)]] : []),
+    [d.fee ? "Net after the table" : "Net (sold − bought)", signedUsd(d.net)],
+    ...(d.top ? [["Biggest sale", `${usd(d.top.now.sold)} — ${d.top.now.name}`]] : []),
+    ...(d.stN ? [["Against the stickers", `${pct(d.stSold, d.stList)} — ${usd(d.stSold)} on ${usd(d.stList)} of stickers (${plural(d.stN, "card")})`]] : []),
+    ...(d.gdN ? [["Against the price guide", `${pct(d.gdSold, d.gdGuide)} — ${usd(d.gdSold)} on ${usd(d.gdGuide)} (${plural(d.gdN, "card")})`]] : []),
+    ...(m.profit != null ? [["Profit where the cost is in", `${signedUsd(m.profit)} on ${plural(m.profitN, "card")}`]] : []),
+    ...(m.needPaid ? [["Cost still to fill in (✍)", plural(m.needPaid, "sold card")]] : []),
+    ["In stock here", `${m.stockN ? usd(m.stockValue) : "—"} · ${plural(m.stockN, "card")}`],
+  ];
+  return { d, lines };
+}
+const reportDay = () => new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+function reportText(m) {
+  const { d, lines } = reportLines(m);
+  return [`Card show — ${reportDay()}`, "", ...lines.map(([k, v]) => `${k}: ${v}`), "", "Sold:", ...d.sales.map((r) => `• ${r.now.name}${r.now.grade && !/^raw$/i.test(r.now.grade) ? ` (${r.now.grade})` : ""}: ${usd(r.now.sold)}${r.now.list > 0 ? ` [sticker ${usd(r.now.list)}]` : ""}${r.now.sku ? ` ${r.now.sku}` : ""}`),
+    ...(d.buys.length ? ["", "Bought:", ...d.buys.map((r) => `• ${r.now.name}${r.now.grade && !/^raw$/i.test(r.now.grade) ? ` (${r.now.grade})` : ""}: ${r.now.paid != null ? usd(r.now.paid) : "?"}${r.now.sku ? ` ${r.now.sku}` : ""}`)] : [])].join("\n");
+}
+function reportCSV(m) {
+  const cell = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const head = ["Card", "Grade", "Number", "Status", "Sticker", "Price guide", "Sold for", "Paid", "Profit", "Paid with", "Box", "PSA cert"];
+  const order = { sold: 0, bought: 1, open: 2 };
+  const rows = [...m.rows].sort((a, b) => order[a.kind] - order[b.kind]).map((r) => [r.now.name, r.now.grade || "Raw", r.now.sku, r.kind === "sold" ? "Sold" : r.kind === "bought" ? "Bought" : STATUS_LABEL[r.st], r.now.list, r.now.value, r.kind === "sold" ? r.now.sold : "", r.now.paid, r.kind === "sold" && r.now.paid != null && r.now.sold != null ? Math.round((r.now.sold - r.now.paid) * 100) / 100 : "", r.now.pay, r.now.loc, certAt(r.p, r.c, r.i)]);
+  return [head, ...rows].map((x) => x.map(cell).join(",")).join("\r\n");
+}
+function openReport() {
+  const m = lastModel || model(), { lines } = reportLines(m);
+  $("#reportTitle").textContent = `Day report — ${reportDay()}`;
+  setHTML($("#reportBody"), `<dl class="rep">${lines.map(([k, v]) => `<div${/^(Bought|Net|Profit|Table)/.test(k.trim()) ? ' class="priv"' : ""}><dt>${esc(k.trim())}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl><p class="fine">From the inventory rows on the computer, as this iPad has them now. A sale still being recorded counts with what you typed.</p>`);
+  $("#reportSheet").showModal();
+}
+async function shareFile(name, text, type) {
+  let file = null;
+  try { file = new File([text], name, { type }); } catch { /* an old browser: the copy sheet below */ }
+  if (file && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e?.name === "AbortError") return; }
+  }
+  try {
+    const a = document.createElement("a"), url = URL.createObjectURL(file || new Blob([text], { type }));
+    Object.assign(a, { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    say(`${name} saved.`, "good");
+  } catch {
+    $("#shareText").value = text;
+    $("#shareSheet").showModal();
+    $("#shareText").select();
+  }
+}
+$("#repText").onclick = async () => {
+  const text = reportText(lastModel || model());
+  if (navigator.share) { try { await navigator.share({ title: "Card show report", text }); return; } catch (e) { if (e?.name === "AbortError") return; } }
+  $("#shareText").value = text;
+  $("#shareSheet").showModal();
+  $("#shareText").select();
+};
+$("#repCsv").onclick = () => shareFile(`card-show-${dayKey()}.csv`, reportCSV(lastModel || model()), "text/csv");
+$("#repClose").onclick = () => $("#reportSheet").close();
+$("#sum").onclick = (e) => {
+  if (e.target.closest("[data-report]")) openReport();
+  else if (e.target.closest("[data-hide]")) setHide(!prefs.hide);
+};
+
+// ---- Select → Paid by… / What we paid… : one answer for many cards (each goes to its own inventory row, the same
+// ✎ Edit save)
+let bulk = null; // { mode: "pay" | "cost", pay }
+const bulkRows = () => pickedRows().filter((r) => r.now.inInv && r.st !== "removed" && (bulk?.mode !== "pay" || r.st === "sold"));
+const costSplit = (rows) => (rows.every((r) => r.now.sold > 0) ? "sold" : rows.every((r) => r.now.list > 0) ? "sticker" : rows.every((r) => r.now.value > 0) ? "value" : "even");
+function drawBulk() {
+  if (!bulk) return;
+  const rows = bulkRows(), pay = bulk.mode === "pay";
+  $("#bulkTitle").textContent = pay ? `How ${plural(rows.length, "sale")} ${rows.length === 1 ? "was" : "were"} paid` : `What you paid for ${plural(rows.length, "card")}`;
+  $("#bulkPayBox").hidden = !pay;
+  $("#bulkCostBox").hidden = pay;
+  if (pay) setHTML($("#bulkPay"), optsHTML(SELL_PAY, bulk.pay));
+  const total = Math.round((parseFloat($("#bulkTotal").value) || 0) * 100) / 100, by = costSplit(rows), shares = pay ? [] : lotShares(rows, total, by);
+  setHTML($("#bulkList"), rows.map((r, k) => `<div><span class="nm">${esc(r.now.name)}</span><span class="px">${pay ? usd(r.now.sold) : total > 0 ? usd(shares[k]) : "—"}</span><small>${gradeChip(r.now.grade)} ${esc(r.now.sku)}${pay ? ` · now: ${esc(r.now.pay || "not set")}` : r.now.paid != null ? ` · now: paid ${usd(r.now.paid)}` : " · ✍ not in yet"}</small></div>`).join(""));
+  $("#bulkFine").textContent = pay ? "Each sale's inventory row gets it; the day report adds them up by how they were paid."
+    : `One amount for the stack, split to the cent ${by === "sold" ? "by what each sold for" : by === "sticker" ? "by sticker" : by === "value" ? "by price-guide value" : "evenly"}. It replaces what was there.`;
+  $("#bulkGo").textContent = pay ? `Set ${plural(rows.length, "sale")} to ${bulk.pay}` : total > 0 ? `Save ${usd(total)} over ${plural(rows.length, "card")}` : "Save";
+}
+function openBulk(mode) {
+  bulk = { mode, pay: prefs.payment };
+  if (!bulkRows().length) return say(mode === "pay" ? "Tick sold cards first." : "Tick cards that are in inventory first.", "bad");
+  if (storeBefore("1.7.0")) return say("Changing cards from here comes with the MJC store's update (1.7.0), waiting on the store deploy on the computer.", "bad");
+  $("#bulkTotal").value = "";
+  drawBulk();
+  $("#bulkSheet").showModal();
+  if (mode === "cost") setTimeout(() => $("#bulkTotal").focus(), 60);
+}
+$("#bulkForm").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!bulk) return;
+  const rows = bulkRows(), pay = bulk.mode === "pay";
+  const total = Math.round((parseFloat($("#bulkTotal").value) || 0) * 100) / 100;
+  if (!pay && !(total >= 0 && String($("#bulkTotal").value).trim() !== "")) { say("Type what you paid for all of them (0 if they were free).", "bad"); return $("#bulkTotal").focus(); }
+  const shares = pay ? [] : total > 0 ? lotShares(rows, total, costSplit(rows)) : rows.map(() => 0);
+  $("#bulkGo").disabled = true;
+  let ok = 0;
+  for (const [k, r] of rows.entries()) {
+    if (!(await sendEdit(r.p, r.i, pay ? { payment: bulk.pay } : { cost: shares[k] }, true))) break;
+    ok++;
+  }
+  $("#bulkGo").disabled = false;
+  if (ok === rows.length) {
+    say(pay ? `${plural(ok, "sale")} set to ${bulk.pay} — saving on the computer.` : `${usd(total)} over ${plural(ok, "card")} — saving on the computer.`, "good");
+    $("#bulkSheet").close();
+    picking = null;
+    draw();
+  } else if (ok) say(`${ok} of ${rows.length} sent — press Save again for the rest.`, "bad");
+};
+$("#bulkCancel").onclick = () => $("#bulkSheet").close();
+$("#bulkTotal").oninput = drawBulk;
+$("#bulkPay").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b && bulk) { bulk.pay = b.dataset.v; drawBulk(); } };
+$("#bulkSheet").addEventListener("close", () => { bulk = null; });
+$("#lotPayBtn").onclick = () => openBulk("pay");
+$("#lotCostBtn").onclick = () => openBulk("cost");
+$("#lotShowBtn").onclick = () => openCustomer(pickedRows().filter(sellable).map((r) => custItem(r.now)));
+
+// ---- Stock mode's box, and Enter saves what's being typed on a card's sheet
+$("#boxName").onchange = (e) => {
+  setPref("box", String(e.target.value || "").replace(/\s+/g, " ").trim().slice(0, 60));
+  say(prefs.box ? `Stock pictures from here on go in “${prefs.box}”.` : "No box: stock pictures go in with no location.", "good");
+};
+$("#detailBody").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
+  const p = byName($("#detail").dataset.name);
+  if (!p) return;
+  e.preventDefault();
+  if (e.target.dataset.e && sheetVals.edit) saveEdit(p, sheetVals.edit.i);
+  else if (e.target.dataset.costin != null) saveCost(p, +e.target.dataset.costin);
+  else if (e.target.id === "sheetPaid" && canAdd(p)) { $("#detail").close(); addPictures([p], { paid: sheetPaid() }); }
+});
+
+// ---- the scanner updates itself. Joseph at a show (12/05): "why does my console look different" — the page on his
+// iPad was from before that morning's update, and a Home Screen page never reloads by itself. The page asks for the
+// small worker file every few minutes (and whenever it comes back to the front); when the version in it is newer
+// than this page's, the page reloads itself at a quiet moment — no sheet open, nothing being typed, nothing still
+// sending. Once per version, so a store still serving the old page can't loop it; Settings says what's running.
+const newerV = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let k = 0; k < 3; k++) if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) > (y[k] || 0); return false; };
+let updateTo = null;
+async function checkUpdate() {
+  try {
+    const r = await fetch("phone-sw.js", { cache: "no-store" });
+    const v = r.ok ? (await r.text()).match(/const V = "(\d+\.\d+\.\d+)"/)?.[1] : null;
+    if (v && newerV(v, PAGE_V)) updateTo = v;
+  } catch {
+    /* no signal: the next check */
+  }
+  applyUpdate();
+}
+function applyUpdate() {
+  if (!updateTo || ls.get("phoneReloadedFor", "") === updateTo) return;
+  const quiet = !document.querySelector("dialog[open]") && !busy && !queueCount() && !picking && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") && Date.now() - lastShotAt > 20000;
+  if (!quiet) return;
+  ls.set("phoneReloadedFor", updateTo);
+  swReg?.update().catch(() => {});
+  say(`Updating the scanner to ${updateTo}…`, "good");
+  setTimeout(() => location.reload(), 900);
+}
 
 // ---------------------------------------------------------------- start
 
@@ -2028,8 +2553,12 @@ applyTheme();
   const last = Math.max(0, ...pics.map((p) => p.at || 0));
   if (pics.length && Date.now() - last > SESSION_GAP) startSession(`New session — the last pictures were taken ${when(last)}. They're in History; nothing was removed.`);
 }
+document.body.classList.toggle("hideMoney", Boolean(prefs.hide));
 setTab(prefs.tab);
 openWelcome(false);
 pump();
 poll();
-setInterval(() => { refreshSheet(); drawPill(); }, 2500);
+setInterval(() => { refreshSheet(); drawPill(); applyUpdate(); }, 2500);
+setTimeout(checkUpdate, 15000);
+setInterval(checkUpdate, 5 * 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });

@@ -1,5 +1,47 @@
 # Changelog
 
+## 3.30.0 — the show desk: a 10-10 on the scanner
+
+12/05, Joseph at a card show: "do a 10-10 right now on our scanner app … make this the most elite high value management
+system." Ten big things and ten small ones, all riding what was already there — the same asks to the computer, the same
+inventory rows, the same sale — so TCRB on the computer stays the one record of the day.
+
+**Ten big**
+1. **Stock mode** (Scan → Selling | Buying | **Stock**): for cards you already own. Each cleanly read card goes into
+   inventory by itself; ⚠ ones wait for a look. No ＋ Add, no typing.
+2. **The camera reads the price sticker.** A sticker or a handwritten price on the holder becomes the card's Sticker.
+3. **Sold at the sticker, one tap** on the card just scanned; the Sell sheet has Sticker / −10% / −20% / Guide.
+4. **Find in my inventory** (Scan → 🔎 Find a card): by name, inventory number or PSA cert — a Bluetooth barcode
+   scanner works — then Sell that exact card, by its number.
+5. **Offer check**: type an offer on one card or a ticked stack and see it against the stickers, the price guide and
+   what you paid, before saying yes. Then sell at that price.
+6. **Sold-twice guard**: a second scan of a slab that's already sold says "Sold already" (same PSA cert); it can't be
+   sold or added again, on the phone or on the computer.
+7. **↩ Undo sale** on a sold card (two taps): the register's own undo; the card is back in stock.
+8. **Day report** (Cards → 📊): sold by how it was paid, bought, table fee, net, biggest sale, how close to the
+   stickers and the guide. Share as text or as a spreadsheet file.
+9. **Customer screen** (👁 Customer): the card and its price, big, with none of your numbers. A ticked stack shows its
+   total.
+10. **The scanner updates itself**: a newer scanner on the store reloads the page at a quiet moment.
+
+**Ten small**
+1. **👁 Hide money** — the day's totals and what you paid blur. Stickers stay.
+2. **Table fee** (Settings → At a show): Net today counts it.
+3. **Box or case** in Stock mode: every stocked card gets that location.
+4. **Select → Paid by…**: how several sales were paid, in one go.
+5. **Select → What we paid…**: one amount split to the cent over several cards.
+6. **Search** finds a card by inventory number, PSA cert, grade, box, payment or a price.
+7. **In stock** counts only cards with an inventory row; cards read and never added are counted apart.
+8. A **sold card shows how far from its sticker** it went ("−20% vs 🏷").
+9. **Enter saves** on a card's sheet; bigger tap targets; the new sheets are labelled for a screen reader.
+10. **Activity feed**: a change, a removal or an undone sale from a phone is logged with whose phone it was.
+
+Also: a typed card or one from the computer's book can be sold from the phone once it's in stock; a sale of a card that
+has its own row goes by its inventory number, so it can never take the next copy's row.
+
+**Fixed:** with the iPad held sideways (Scan and Cards side by side) **Select did nothing** — the bar with "Sell as a
+lot" never showed, since 3.27. It shows now, so a lot can be sold from a sideways iPad.
+
 ## 3.29.1 — a sale from a picture takes the right card; ✕ Remove a mis-scan on the iPad
 
 12/05, Joseph at a card show: "that Wembanyama card I just scanned in priced at $50 — I accidentally scanned it 3 times,

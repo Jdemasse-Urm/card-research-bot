@@ -467,3 +467,93 @@ test("3.29.1 a read card that never went into inventory comes off the phone's li
   assert.equal(pub.removed[4].sku, "");
   await bot.stop();
 });
+
+test("3.30 the show desk: Stock mode's add with its box, a sale by inventory number, Find in my inventory, Undo sale, the activity feed, the scanner's own version", { timeout: 60000 }, async () => {
+  // the scanner updates itself: the page and its worker carry the release's version
+  const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+  assert.equal(fs.readFileSync(path.join(root, "public", "phone-sw.js"), "utf8").match(/const V = "([\d.]+)"/)?.[1], version, "phone-sw.js: const V is this release");
+  assert.equal(fs.readFileSync(path.join(root, "public", "phone.js"), "utf8").match(/const PAGE_V = "([\d.]+)"/)?.[1], version, "phone.js: const PAGE_V is this release");
+
+  const bot = await startBot();
+  const rows = (await bot.call("POST", "/api/inventory/many", { items: [
+    { name: "2023 Donruss Optic Victor Wembanyama #225 RC", grade: "PSA 9", qty: 1, cost: 0, costPending: true, value: 47.79, listPrice: 50, status: "in_stock", location: "Case 2", facts: { cert: "172900385" } },
+    { name: "1993 Fleer Michael Jordan #224", grade: "PSA 9", qty: 1, cost: 45, value: 45.69, status: "in_stock" },
+    { name: "2020 Panini Prizm Joe Burrow #307 RC", grade: "PSA 9", qty: 1, cost: 0, costPending: true, value: 38, listPrice: 40, status: "in_stock", facts: { cert: "63677912" } },
+  ] })).body.rows;
+  const [wemby, jordan, burrow] = rows;
+  const adds = async () => (await bot.call("GET", "/api/scan/phone-adds")).body;
+  const pics = async (s = "sd") => (await bot.call("GET", `/api/scan/phone-status?session=${s}`)).body.pictures;
+
+  // Stock mode: one picture's clean cards, with the box they go in — an add from here on
+  const st = await bot.call("POST", "/api/scan/phone-add", { kind: "stock", pic: "phone-sd-0001-s.jpg", i: 0, cards: [], names: [], data: { location: "  Case 2 · Row A  " }, by: "Joseph" });
+  assert.equal(st.status, 200, st.text);
+  const sa = (await adds()).find((a) => a.id === st.body.id);
+  assert.deepEqual([sa.kind, sa.typed, sa.names, sa.location, sa.stock, sa.by, sa.mine], ["add", false, ["phone-sd-0001-s.jpg"], "Case 2 · Row A", true, "Joseph", true]);
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "stock", pic: "not-a-picture", data: { location: "x" } })).status, 400, "which picture?");
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${st.body.id}/done`, { left: {}, missing: [], added: 1 })).status, 200);
+
+  // the status carries what the phone's search and its guard need: the cert and the box
+  await bot.call("DELETE", "/api/scan", { keys: ["phone-sd-0001-s.jpg"], added: { "phone-sd-0001-s.jpg": [wemby.sku] }, cardSkus: { "phone-sd-0001-s.jpg": { [wemby.name]: wemby.sku } } });
+  assert.deepEqual((await pics())["phone-sd-0001-s.jpg"].inv[wemby.sku], { n: wemby.name, g: "PSA 9", v: 47.79, l: 50, s: null, c: null, st: "in_stock", ct: "172900385", loc: "Case 2" });
+
+  // Find in my inventory: a number, a PSA cert (a barcode scanner), words — a number or a cert is one card, no guide search
+  const find = async (q) => (await bot.call("GET", `/api/scan/find?mine=1&q=${encodeURIComponent(q)}`)).body;
+  for (const q of [wemby.sku, wemby.sku.toLowerCase(), String(parseInt(wemby.sku.replace(/\D/g, ""), 10)), "172900385", `sku ${parseInt(wemby.sku.replace(/\D/g, ""), 10)}`]) {
+    const f = await find(q);
+    assert.deepEqual([f.results, f.mine.map((x) => x.sku)], [[], [wemby.sku]], `found by “${q}”`);
+  }
+  const exact = (await bot.call("GET", `/api/scan/find?q=${encodeURIComponent("63677912")}`)).body;
+  assert.deepEqual([exact.results, exact.mine[0].sku, exact.mine[0].list, exact.mine[0].status], [[], burrow.sku, 40, "in_stock"], "a cert never goes to the price guide");
+  const words = await find("jordan psa 9");
+  assert.deepEqual(words.mine.map((x) => [x.sku, x.value, x.cert]), [[jordan.sku, 45.69, ""]]);
+  assert.deepEqual((await find("case 2")).mine.map((x) => x.sku), [wemby.sku], "by its box");
+  assert.deepEqual((await find("zzzz nothing")).mine, []);
+  // through the store the same search rides a find ask
+  const fa = await bot.call("POST", "/api/scan/phone-add", { kind: "find", pic: "phone-sd-90001-s.jpg", q: "172900385", data: { mine: true } });
+  assert.equal(fa.status, 400, "a search straight to the bot uses /api/scan/find");
+
+  // a sale by inventory number (Find → Sell): the ask keeps the number; with no picture it's the daily-jobs computer's
+  const bookName = `phone-sd-${80000 + (parseInt(burrow.sku.replace(/\D/g, ""), 10) % 10000)}-s.jpg`;
+  const sell = await bot.call("POST", "/api/scan/phone-add", { kind: "sell", typed: false, pic: bookName, i: 0, price: 36, soldOn: "Card show", payment: "Cash", sku: burrow.sku, cards: [{ name: burrow.name, grade: "PSA 9", cert: "63677912" }], names: [], by: "Joseph" });
+  assert.equal(sell.status, 200, sell.text);
+  const sl = (await adds()).find((a) => a.id === sell.body.id);
+  assert.deepEqual([sl.kind, sl.sku, sl.price, sl.payment, sl.cards[0].cert, sl.mine], ["sell", burrow.sku, 36, "Cash", "63677912", true]);
+  // what Bulk scan does with it: that row through the register, then the answer
+  const sale = await bot.call("POST", "/api/show/sale", { items: [{ id: burrow.id, qty: 1, price: 36 }], payment: "Cash", soldOn: "Card show" });
+  assert.equal(sale.status, 200);
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${sell.body.id}/done`, { sku: burrow.sku })).status, 200);
+  let now = await pics();
+  const mine = Object.entries(now).filter(([, v]) => v.skus?.[0] === burrow.sku);
+  assert.equal(mine.length, 1, "the sale shows once on the phone: on the day's book entry, not a second one");
+  assert.deepEqual([mine[0][0], mine[0][1].book, mine[0][1].stage, mine[0][1].sold[0].price, mine[0][1].sold[0].sku, mine[0][1].cards[0].name, mine[0][1].inv[burrow.sku].st, mine[0][1].inv[burrow.sku].pay], [bookName, 1, "added", 36, burrow.sku, burrow.name, "sold", "Cash"]);
+  assert.equal((await find("63677912")).mine[0].status, "sold", "found again: it says sold");
+
+  // the register's sale a card was rung up in — what the phone's Undo sale undoes
+  const by = (await bot.call("GET", `/api/show?sku=${encodeURIComponent(burrow.sku)}`)).body;
+  assert.equal(by.sale.id, sale.body.sale.id);
+  assert.equal((await bot.call("GET", "/api/show?sku=CRB-9999")).body.sale, null);
+
+  // Undo sale from the phone: only with the card's number; the answer takes the sale off the picture
+  const pic1 = "phone-sd-0001-s.jpg";
+  const s1 = await bot.call("POST", "/api/scan/phone-add", { kind: "sell", pic: pic1, i: 0, price: 40, soldOn: "Card show", payment: "Other", sku: wemby.sku, cards: [{ name: wemby.name, grade: "PSA 9" }], by: "Joseph" });
+  const w = await bot.call("POST", "/api/show/sale", { items: [{ id: wemby.id, qty: 1, price: 40 }], payment: "Other", soldOn: "Card show" });
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${s1.body.id}/done`, { sku: wemby.sku })).status, 200);
+  assert.equal((await pics())[pic1].sold[0].price, 40);
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: pic1, i: 0, data: { set: { unsell: true } } })).status, 400, "no number: nothing to undo");
+  const un = await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: pic1, i: 0, sku: wemby.sku, cards: [{ name: wemby.name, grade: "PSA 9" }], data: { set: { unsell: true }, sku: wemby.sku }, by: "Joseph" });
+  assert.equal(un.status, 200, un.text);
+  assert.deepEqual((await adds()).find((a) => a.id === un.body.id).set, { unsell: true });
+  assert.equal((await bot.call("POST", `/api/show/sale/${w.body.sale.id}/undo`)).status, 200);
+  assert.equal((await fetch(`${bot.base}/api/scan/phone-adds/${un.body.id}/done`, { method: "POST", headers: { "content-type": "application/json", "x-user": "Joseph" }, body: JSON.stringify({ sku: wemby.sku }) })).status, 200);
+  now = await pics();
+  assert.deepEqual([now[pic1].sold, now[pic1].cardSkus[wemby.name], now[pic1].inv[wemby.sku].st, now[pic1].inv[wemby.sku].s], [{}, wemby.sku, "in_stock", null], "back in stock under its own number");
+  assert.equal((await bot.call("GET", "/api/show")).body.totals.total, 36, "the day's total is the one sale left");
+
+  // every change from a phone is in the activity feed, with whose phone
+  const feed = (await bot.call("GET", "/api/activity")).body;
+  const line = feed.find((x) => /undid the sale of/.test(x.text || ""));
+  assert.ok(line, JSON.stringify(feed.slice(0, 4)));
+  assert.match(line.text, new RegExp(`📱 undid the sale of ${wemby.sku}`));
+  assert.equal(line.who ?? line.by ?? line.user, "Joseph");
+  await bot.stop();
+});

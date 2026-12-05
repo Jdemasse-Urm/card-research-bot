@@ -1298,7 +1298,7 @@ async function phoneAdds() {
         if (c.include && (said || !needsCheck(c))) ok.push(c);
       }
     }
-    const r = ok.length ? await addScanned(null, { cards: ok, paid: a.paid, by: a.by, costPending: !a.paid }) : { added: 0, doneCards: new Set() };
+    const r = ok.length ? await addScanned(null, { cards: ok, paid: a.paid, by: a.by, costPending: !a.paid, location: a.location || "" }) : { added: 0, doneCards: new Set() };
     if (!r) return; // a scan started meanwhile: the next tick
     const left = Object.fromEntries(mine.map((p) => [p.file.name, p.cards.filter((c) => !r.doneCards.has(c)).length]));
     await fetch(`/api/scan/phone-adds/${encodeURIComponent(a.id)}/done`, asPhone(json("POST", { left, missing, added: r.doneCards.size }), a.by)).catch(() => {});
@@ -1366,8 +1366,17 @@ async function phoneSellOrType(a) {
       const inv = await getJSON("/api/inventory");
       const row = a.sku && inv.find((r) => r.sku === a.sku);
       if (!row) throw new Error(`${a.sku || "that card"} isn't in inventory`);
-      if (s.remove) {
-        if (row.status === "sold") throw new Error(`${row.sku} is sold — undo its sale on a computer first`);
+      if (s.unsell) {
+        // 3.30 Undo sale on the phone: the show register's own undo, for the sale this card was rung up in
+        if (row.status !== "sold") throw new Error(`${row.sku} isn't sold`);
+        const sale = (await getJSON(`/api/show?sku=${encodeURIComponent(row.sku)}`)).sale;
+        if (!sale) throw new Error(`${row.sku} wasn't sold through the register — undo it in its card editor on the computer`);
+        if (sale.items.length > 1) throw new Error(`${row.sku} was rung up with ${plural(sale.items.length - 1, "other card")} on the computer — undo that sale there (Show mode)`);
+        const r = await fetch(`/api/show/sale/${encodeURIComponent(sale.id)}/undo`, asPhone({ method: "POST" }, a.by));
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't undo it");
+        toast(`📱 Sale undone: ${row.name} (${row.sku}) is back in stock`, { ms: 6000 });
+      } else if (s.remove) {
+        if (row.status === "sold") throw new Error(`${row.sku} is sold — undo its sale first (tap the card → Undo sale)`);
         const r = await fetch(`/api/inventory/${encodeURIComponent(row.id)}`, asPhone({ method: "DELETE" }, a.by));
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't remove it");
         toast(`📱 ${row.name} (${row.sku}) taken out of inventory — it's in the trash`, { ms: 6000 });
@@ -1398,8 +1407,22 @@ async function phoneSellOrType(a) {
     let id = null, sku = "", pending = false;
     if (selling) {
       const cert = certOf(card), grade = normName(card.grade || "Raw");
-      const stock = (await getJSON("/api/inventory")).filter((r) => r.status !== "sold");
-      const row = (cert && stock.find((r) => r.facts?.cert === cert)) || stock.find((r) => normName(r.grade || "Raw") === grade && ((card.url && r.priceUrl === card.url) || normName(r.name) === normName(card.name)));
+      const all = await getJSON("/api/inventory"), stock = all.filter((r) => r.status !== "sold");
+      let row = null;
+      if (a.sku) {
+        // 3.30: the phone named the card by its inventory number (Find in my inventory, a card already added): that
+        // row and no other
+        row = all.find((r) => r.sku === a.sku);
+        if (!row) throw new Error(`${a.sku} isn't in inventory`);
+        if (row.status === "sold") throw new Error(`${row.sku} is already sold (${usd(row.soldPrice)}${row.soldDate ? `, ${row.soldDate}` : ""}) — undo that sale first if this is a new one`);
+      } else {
+        const same = cert ? stock.find((r) => r.facts?.cert === cert) : null;
+        // 3.30 sold-twice guard: this slab (its PSA cert) is sold and not back in stock — a second scan of it, not a
+        // second sale
+        const twin = !same && cert ? all.find((r) => r.status === "sold" && r.facts?.cert === cert) : null;
+        if (twin) throw new Error(`this slab is already sold — ${twin.sku}, ${usd(twin.soldPrice)}${twin.soldDate ? ` on ${twin.soldDate}` : ""}. If you bought it back, add it first (Type a card → Bought it)`);
+        row = same || stock.find((r) => normName(r.grade || "Raw") === grade && ((card.url && r.priceUrl === card.url) || normName(r.name) === normName(card.name)));
+      }
       if (row) {
         id = row.id;
         pending = Boolean(row.costPending);
@@ -1919,22 +1942,28 @@ function wireScanReview() {
  * ＋ Add on the phone; the same Add, with the plain choices: in stock, no location, copies on one row, not on the website).
  */
 async function addScanned(btn, phone = null) {
-  const f = phone ? { location: "", total: String(phone.paid || ""), status: "in_stock", combine: "on" } : Object.fromEntries(new FormData($("#scanReview [data-scanadd]")));
+  const f = phone ? { location: phone.location || "", total: String(phone.paid || ""), status: "in_stock", combine: "on" } : Object.fromEntries(new FormData($("#scanReview [data-scanadd]")));
   if (!phone) store.set("scanSell", Boolean(f.sell));
   let held = 0;
   if (scan.running) return phone ? null : toast("Wait for the scan to finish (or pause it) first.", { error: true });
   // A slab whose PSA cert is already in stock is that same slab: never a second row (and a second website listing),
   // even when ticked by hand. Checked against inventory as it is now (the other computer may have added it).
-  const certs = new Map((await getJSON("/api/inventory").catch(() => scan.inv)).filter((r) => r.status !== "sold" && r.facts?.cert).map((r) => [r.facts.cert, r.sku]));
-  const skipped = [];
+  const invNow = await getJSON("/api/inventory").catch(() => scan.inv);
+  const certs = new Map(invNow.filter((r) => r.status !== "sold" && r.facts?.cert).map((r) => [r.facts.cert, r.sku]));
+  // 3.30 sold-twice guard: a slab sold today that turns up in another picture is the same slab scanned again — an
+  // add from the phone never puts it back in stock (a card bought back goes in on the computer, or by Type a card)
+  const soldToday = phone && !phone.sold ? new Map(invNow.filter((r) => r.status === "sold" && r.soldDate === today() && r.facts?.cert).map((r) => [r.facts.cert, r.sku])) : new Map();
+  const skipped = [], twice = [];
   const chosen = (phone ? phone.cards : scanCards()).filter((c) => {
     if (!c.include || !c.name) return false;
     const cert = certOf(c);
     if (cert && certs.has(cert)) return skipped.push(`${c.name} (${certs.get(cert)})`), false;
+    if (cert && soldToday.has(cert)) return twice.push(`${c.name} (${soldToday.get(cert)})`), false;
     if (cert) certs.set(cert, "this list");
     return true;
   });
   if (skipped.length) toast(`Not added again — already in inventory (same PSA cert): ${skipped.join(", ")}`, { ms: 8000 });
+  if (twice.length) toast(`📱 Not added — sold today, so this is a second scan of the same slab: ${twice.join(", ")}`, { ms: 8000 });
   if (!chosen.length) return phone ? { added: 0, doneCards: new Set() } : skipped.length ? null : toast("Tick the cards to add.", { error: true });
   const fixes = new Map(chosen.map((c) => [c, scanFixes(c)])); // also brings typed-over names into the card's fields
   const newIds = [];
@@ -1979,12 +2008,14 @@ async function addScanned(btn, phone = null) {
           ...(phone?.costPending ? { costPending: true } : {}),
           ...(f.consignorId ? { consignorId: f.consignorId } : {}),
           value: c.value ?? null, priceUrl: c.url || null, location: f.location || "", status: f.status, purchased: today(),
+          // 3.30: the price sticker the camera read is the card's Sticker
+          ...(c.sticker > 0 ? { listPrice: c.sticker } : {}),
           ...(f.sell && f.status !== "grading" ? (g.some(needsCheck) ? ((held += 1), {}) : { web: true }) : {}),
           tags: c.tags || [],
           facts: factsOf(c),
           // the reader's condition estimate (scale, corners, edges, surface, centering) — raw cards only
           ...(c.condition && /^raw$/i.test(c.grade || "Raw") ? { condition: c.condition } : {}),
-          notes: [`Scanned ${today()}${phone ? ` · added from the phone${phone.by ? ` (${phone.by})` : ""}` : ""}`, c.condition_note, c.cert ? `cert ${c.cert}${c.certVerified ? " (matches PSA)" : ""}` : "", c.parallel_check ? `check: ${c.parallel_check}` : ""].filter(Boolean).join(" · "),
+          notes: [`Scanned ${today()}${phone ? ` · added from the phone${phone.by ? ` (${phone.by})` : ""}` : ""}`, c.condition_note, c.cert ? `cert ${c.cert}${c.certVerified ? " (matches PSA)" : ""}` : "", c.parallel_check ? `check: ${c.parallel_check}` : "", c.sticker > 0 ? `sticker ${usd(c.sticker)} read from the picture` : ""].filter(Boolean).join(" · "),
           photos,
         });
       }

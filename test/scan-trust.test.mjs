@@ -446,3 +446,16 @@ test("price sites: the exact parallel ranks first, so it reaches the matcher (12
   const more = rankResults("Jared Goff 63 Blue Prizm", site, 2).map((r) => r.name);
   assert.equal(more[0], "Jared Goff [Blue Prizm] #63");
 });
+
+test("3.30 the reader takes the price sticker off the holder as the card's sticker — a number in dollars, or nothing", () => {
+  const read = (sticker_price) => jobs.normalizeRead({ card: 1, category: "basketball", year: "2023", brand_set: "Donruss Optic", player_or_character: "Victor Wembanyama", card_number: "225", rookie: true, grading_company: "PSA", grade: "9", cert_number: "172900385", sticker_price }, 1);
+  assert.equal(read(50).sticker, 50);
+  assert.equal(read(12.999).sticker, 13);
+  assert.equal(read("40").sticker, 40);
+  for (const none of [null, undefined, 0, -5, "$40", "2/$5", 250000]) assert.equal(read(none).sticker, null, String(none));
+  // the sticker never leaks into what the card is
+  const c = read(50);
+  assert.equal(c.grade, "PSA 9");
+  assert.equal(c.cert, "172900385");
+  assert.doesNotMatch(c.name, /50/);
+});

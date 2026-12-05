@@ -3,6 +3,9 @@
 // themselves when the signal is back. Only the page's own files are kept — never a call to the store (the scanner's
 // answers, uploads, adds always go to the network).
 // Golden rule: nothing else keeps this page offline; the bot's own copy (/phone, home Wi-Fi) doesn't use this file.
+// 3.30: this line changes with every release (a test holds it to package.json). The page reads it to know a newer
+// scanner is on the store, and a changed file is what makes the phone fetch the new worker.
+const V = "3.30.0";
 const CACHE = "card-scanner-1";
 const SHELL = ["./", "phone.js", "apple-touch-icon.png", "icon.svg"];
 const isShell = (u) => u.origin === self.location.origin && /\/scan\/(phone\.js|apple-touch-icon\.png|icon\.svg)?$/.test(u.pathname);

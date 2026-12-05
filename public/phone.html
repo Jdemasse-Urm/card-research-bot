@@ -341,7 +341,7 @@
     .cardLine .val { font: 700 17px var(--num); font-variant-numeric: tabular-nums; text-align: right; }
     .cardLine .meta { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--muted); }
     .cardLine .why { grid-column: 1 / -1; font-size: 13.5px; color: var(--amber-text); }
-    .copy { min-height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-size: 12.5px; font-weight: 650; }
+    .copy { min-height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-size: 12.5px; font-weight: 650; }
     /* 3.24, at a card show: the most to pay, want-list hits, copies in stock, where a price came from */
     .pay { font-size: 13.5px; font-weight: 700; color: var(--mint-text); white-space: nowrap; }
     .paySum { flex-basis: 100%; font-size: 15px; color: var(--mint-text); }
@@ -381,6 +381,59 @@
       .shutterRow { margin: 8px 0; }
       .just img { width: 60px; height: 80px; }
     }
+    /* 3.30: the show desk */
+    .boxRow { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; font-size: 14px; font-weight: 650; color: var(--muted); }
+    .boxRow[hidden] { display: none; }
+    .boxRow input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-weight: 500; }
+    .sumActs { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; margin-top: 6px; }
+    .sumActs .copy { min-height: 40px; padding: 0 14px; font-size: 14px; }
+    .sumActs .copy[aria-pressed="true"] { border-color: var(--gold); color: var(--gold-text); }
+    .hideMoney .tally b, .hideMoney .priv { filter: blur(9px); }
+    .verdict { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; font-size: 14px; }
+    .verdict:empty { display: none; }
+    .verdict span { padding: 6px 10px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); }
+    .verdict b { font-family: var(--num); font-variant-numeric: tabular-nums; }
+    .verdict .ok { border-color: var(--mint-text); color: var(--mint-text); }
+    .verdict .low { border-color: var(--red-text); color: var(--red-text); }
+    .lotMore { display: flex; gap: 8px; flex-wrap: wrap; }
+    .lotMore[hidden] { display: none; }
+    .lotMore .copy { flex: 1 1 auto; min-height: 44px; font-size: 14px; }
+    #findForm, #bulkForm { display: grid; gap: 12px; }
+    #findForm label, #bulkForm label { display: grid; gap: 5px; font-size: 14px; font-weight: 650; color: var(--muted); }
+    #findForm input, #bulkForm input { width: 100%; min-height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 17px; outline: none; }
+    #findForm input:focus, #bulkForm input:focus { border-color: var(--gold); }
+    #bulkForm .money input { min-height: 58px; font: 700 26px var(--num); font-variant-numeric: tabular-nums; }
+    #bulkForm .money[hidden], #bulkPayBox[hidden] { display: none !important; }
+    #bulkForm .lbl { margin: 0 0 -6px; font-size: 14px; font-weight: 650; color: var(--muted); }
+    #bulkForm .fine, .fineP { margin: 0; font-size: 13px; color: var(--muted); }
+    .fineP { margin-top: 8px; }
+    .mineList { display: grid; gap: 8px; margin-top: 10px; max-height: 52vh; overflow-y: auto; }
+    .mineList:empty { display: none; }
+    .mineList .note { margin: 0; color: var(--muted); font-size: 14px; }
+    .mine { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); }
+    .mine.gone { opacity: .62; }
+    .mine .nm { font-weight: 650; line-height: 1.3; }
+    .mine .px { font: 700 16px var(--num); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mine .set { grid-column: 1 / -1; font-size: 12.5px; color: var(--muted); }
+    .mine .acts { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+    .mine .acts .copy { min-height: 44px; padding: 0 16px; font-size: 14px; }
+    .rep { display: grid; margin: 0 0 10px; }
+    .rep div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 9px 2px; border-top: 1px solid var(--line); }
+    .rep div:first-child { border-top: 0; }
+    .rep dt { color: var(--muted); font-size: 14px; }
+    .rep dd { margin: 0; font: 650 15px var(--num); font-variant-numeric: tabular-nums; text-align: right; max-width: 62vw; overflow-wrap: anywhere; }
+    dialog.cust { width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 6vmin; border: 0; background: #0b0d10; color: #fff; text-align: center; }
+    dialog.cust[open] { display: grid; align-content: center; justify-items: center; gap: 2vmin; }
+    dialog.cust::backdrop { background: #0b0d10; }
+    #custBody { display: contents; }
+    .cName { margin: 0; font-weight: 650; font-size: clamp(22px, 4.6vmin, 44px); line-height: 1.25; max-width: 26ch; }
+    .cGrade { margin: 0; font: 650 clamp(16px, 3vmin, 28px) var(--num); color: #f0c35a; }
+    .cPrice { margin: 0; font: 800 clamp(72px, 22vmin, 260px)/1 var(--num); font-variant-numeric: tabular-nums; letter-spacing: -.03em; }
+    .cList { display: grid; gap: 1.2vmin; width: min(92vw, 720px); max-height: 48vh; overflow-y: auto; text-align: left; font-size: clamp(15px, 2.6vmin, 24px); }
+    .cList div { display: grid; grid-template-columns: 1fr auto; gap: 14px; padding-bottom: 1.2vmin; border-bottom: 1px solid rgba(255, 255, 255, .16); }
+    .cList b { font-family: var(--num); font-variant-numeric: tabular-nums; }
+    .cList small { color: #f0c35a; }
+    .cHint { position: absolute; left: 0; right: 0; bottom: max(14px, env(safe-area-inset-bottom)); margin: 0; font-size: 13px; color: rgba(255, 255, 255, .45); }
   </style>
 </head>
 <body>
@@ -396,7 +449,9 @@
         <div class="seg modeSeg" id="modeSeg" role="radiogroup" aria-label="The next pictures are cards you are">
           <button type="button" role="radio" data-mode="sell" aria-checked="true">Selling</button>
           <button type="button" role="radio" data-mode="buy" aria-checked="false">Buying</button>
+          <button type="button" role="radio" data-mode="stock" aria-checked="false">Stock</button>
         </div>
+        <label class="boxRow" id="boxRow" hidden>Box or case<input id="boxName" maxlength="60" placeholder="e.g. Case 2 · Row A (optional)" autocapitalize="words" autocomplete="off" enterkeyhint="done" /></label>
         <div id="notesScan"></div>
         <div id="just"></div>
         <div class="strip" id="strip" aria-label="Recent pictures"></div>
@@ -405,7 +460,7 @@
         <div class="shutterRow">
           <div class="slot"><button class="aside" id="undoBtn" type="button" hidden>Undo</button></div>
           <button class="shutter" id="shoot" type="button" aria-label="Upload a picture" aria-haspopup="dialog"><span class="halo"></span><span class="core" id="shootLbl">#1</span></button>
-          <div class="slot"></div>
+          <div class="slot"><button class="aside" id="findBtn" type="button" aria-haspopup="dialog">🔎 Find a card</button></div>
         </div>
         <div class="mini" id="mini"></div>
       </section>
@@ -422,7 +477,7 @@
         </div>
         <div id="cardsView">
           <div class="tools">
-            <input type="search" id="q" placeholder="Search cards" aria-label="Search cards" autocomplete="off" enterkeyhint="search" />
+            <input type="search" id="q" placeholder="Search: name, number, cert, price" aria-label="Search cards by name, inventory number, PSA cert, grade, box or price" autocomplete="off" enterkeyhint="search" />
             <button type="button" id="sortBtn" aria-label="Sort"></button>
             <button type="button" id="pickBtn" aria-pressed="false">Select</button>
           </div>
@@ -448,6 +503,11 @@
           <label class="item"><span class="txt">Whose phone<small>The computer shows it on every card this phone scans and adds.</small></span><input class="whoIn" id="whoSet" maxlength="40" placeholder="Your name" autocomplete="given-name" enterkeyhint="done" /></label>
           <label class="item"><span class="txt">Sound when a picture is read<small>A low tone if it can't be, a chime when cards go into inventory.</small></span><input type="checkbox" role="switch" class="switch" id="sound" /></label>
           <label class="item"><span class="txt">Keep the screen on while scanning<small>The phone doesn't lock in the middle of a binder.</small></span><input type="checkbox" role="switch" class="switch" id="awake" /></label>
+        </div>
+        <h2 class="sec">At a show</h2>
+        <div class="group">
+          <label class="item"><span class="txt">Table fee today<small>What the table cost. Net today counts it; it clears itself tomorrow.</small></span><input class="whoIn" id="feeSet" type="number" inputmode="decimal" min="0" step="0.01" placeholder="$0" enterkeyhint="done" /></label>
+          <label class="item"><span class="txt">Hide money<small>Blurs the day's totals and what you paid, for when a customer can see the screen. Stickers stay.</small></span><input type="checkbox" role="switch" class="switch" id="hideSet" /></label>
         </div>
         <h2 class="sec">Connection</h2>
         <div class="group">
@@ -495,6 +555,7 @@
   <div class="dock" id="lotBar" hidden>
     <div class="in">
       <button type="button" class="addBtn" id="lotBtn">Sell as a lot</button>
+      <div class="lotMore" id="lotMore" hidden><button type="button" class="copy" id="lotShowBtn">👁 Show customer</button><button type="button" class="copy" id="lotPayBtn">Paid by…</button><button type="button" class="copy" id="lotCostBtn">What we paid…</button></div>
       <p class="fine" id="lotNote"></p>
     </div>
   </div>
@@ -517,6 +578,7 @@
       <button type="button" class="pickBig" id="upLive"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="2" /><path d="M3 8V5a2 2 0 0 1 2-2h1M21 8V5a2 2 0 0 0-2-2h-1M3 16v3a2 2 0 0 0 2 2h1M21 16v3a2 2 0 0 1-2 2h-1" /></svg><span>Live scan<small>Hold it over each card — it takes the picture when the card is still and sharp</small></span></button>
       <button type="button" class="pickBig" id="upPhotos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M5 17l4.5-4.5 3 3 2.5-2.5L19 17" /></svg><span>Photos<small>Pick from your library — as many as you like</small></span></button>
       <button type="button" class="pickBig" id="upType"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></svg><span>Type a card<small>No picture — sell it or add it by name</small></span></button>
+      <button type="button" class="pickBig" id="upFind"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" /><path d="M15 15l5 5" /></svg><span>Find in my inventory<small>By name, number or PSA cert (a barcode scanner works), then sell that exact card</small></span></button>
     </div>
     <div class="actions" style="margin-top:10px"><button type="button" class="btn" id="upCancel">Cancel</button></div>
   </div></dialog>
@@ -532,6 +594,7 @@
       </div>
       <label class="money"><span id="priceLabel">Sold for $</span><input name="price" id="sellPrice" type="number" inputmode="decimal" min="0" step="0.01" /></label>
       <div class="quick" id="sellQuick"></div>
+      <p class="verdict" id="sellVerdict" aria-live="polite"></p>
       <div id="sellMore" style="display:grid;gap:12px">
         <p class="lbl">Where</p><div class="opts" id="sellWhere" role="radiogroup" aria-label="Where it sold"></div>
         <p class="lbl">Paid with</p><div class="opts" id="sellPay" role="radiogroup" aria-label="How it was paid"></div>
@@ -550,7 +613,8 @@
   <dialog class="sheet" id="lotSheet" aria-labelledby="lotTitle"><span class="grab" aria-hidden="true"></span><div class="body">
     <h2 id="lotTitle">Sell as a lot</h2>
     <form id="lotForm" autocomplete="off" novalidate>
-      <label class="money">The lot sold for $<input id="lotTotal" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" /></label>
+      <label class="money">The lot sold for $ — or an offer, to check it<input id="lotTotal" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" /></label>
+      <p class="verdict" id="lotVerdict" aria-live="polite"></p>
       <p class="lbl">Split it</p><div class="opts" id="lotSplit" role="radiogroup" aria-label="How the lot's price is split over its cards"></div>
       <div class="lotList" id="lotList" aria-live="polite"></div>
       <p class="lbl">Where</p><div class="opts" id="lotWhere" role="radiogroup" aria-label="Where it sold"></div>
@@ -559,6 +623,31 @@
       <div class="actions"><button type="submit" class="btn gold" id="lotGo">Sell</button><button type="button" class="btn" id="lotCancel">Cancel</button></div>
     </form>
   </div></dialog>
+  <dialog class="sheet" id="findSheet" aria-labelledby="findTitle"><span class="grab" aria-hidden="true"></span><div class="body">
+    <h2 id="findTitle">Find in my inventory</h2>
+    <form id="findForm" autocomplete="off" novalidate>
+      <label>Card<span class="findRow"><input id="fQ" maxlength="120" placeholder="Name, number (CRB-0012) or PSA cert" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" /><button type="submit" class="btn" id="fGo">Find</button></span></label>
+    </form>
+    <p class="fineP">A Bluetooth barcode scanner works here: scan a slab's PSA barcode, or a label with the card's number, and it opens that card's Sell.</p>
+    <div class="mineList" id="fResults" aria-live="polite"></div>
+    <div class="actions" style="margin-top:10px"><button type="button" class="btn" id="fClose">Close</button></div>
+  </div></dialog>
+  <dialog class="sheet" id="bulkSheet" aria-labelledby="bulkTitle"><span class="grab" aria-hidden="true"></span><div class="body">
+    <h2 id="bulkTitle">Paid by</h2>
+    <form id="bulkForm" autocomplete="off" novalidate>
+      <div id="bulkPayBox" style="display:grid;gap:12px"><p class="lbl">Paid with</p><div class="opts" id="bulkPay" role="radiogroup" aria-label="How these sales were paid"></div></div>
+      <label class="money" id="bulkCostBox">Paid for all of them $<input id="bulkTotal" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" /></label>
+      <div class="lotList" id="bulkList" aria-live="polite"></div>
+      <p class="fine" id="bulkFine"></p>
+      <div class="actions"><button type="submit" class="btn gold" id="bulkGo">Save</button><button type="button" class="btn" id="bulkCancel">Cancel</button></div>
+    </form>
+  </div></dialog>
+  <dialog class="sheet" id="reportSheet" aria-labelledby="reportTitle"><span class="grab" aria-hidden="true"></span><div class="body">
+    <h2 id="reportTitle">Day report</h2>
+    <div id="reportBody"></div>
+    <div class="actions"><button type="button" class="btn gold" id="repText">Share as text</button><button type="button" class="btn" id="repCsv">Spreadsheet file</button><button type="button" class="btn" id="repClose">Close</button></div>
+  </div></dialog>
+  <dialog class="cust" id="custSheet" aria-label="The price, for the customer"><div id="custBody"></div><p class="cHint">Tap anywhere to close</p></dialog>
   <datalist id="gradeList"><option value="Raw"></option><option value="PSA 10"></option><option value="PSA 9"></option><option value="PSA 8"></option><option value="PSA 7"></option><option value="BGS 9.5"></option><option value="BGS 9"></option><option value="SGC 10"></option><option value="SGC 9.5"></option><option value="CGC 10"></option><option value="CGC 9.5"></option></datalist>
   <dialog class="sheet" id="detail" aria-labelledby="detailTitle"><span class="grab" aria-hidden="true"></span><div class="body"><h2 id="detailTitle"></h2><div id="detailBody"></div></div></dialog>
   <dialog class="sheet" id="welcome" aria-labelledby="welcomeTitle"><span class="grab" aria-hidden="true"></span><div class="body" id="welcomeBody"></div></dialog>

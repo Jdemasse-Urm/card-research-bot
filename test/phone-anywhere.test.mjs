@@ -183,3 +183,74 @@ test("the phone on the home Wi-Fi can ask for ＋ Add too (no store needed for t
   assert.equal((await bot.call("POST", "/api/scan/phone-add", { names: [] })).status, 400);
   await bot.stop();
 });
+
+// 3.25, Joseph at a show: "if a client is trying to buy a card we should be able to scan the card, type the sales price
+// and then later go back to the TCRB platform and finalize by saying how much we spent on the card initially".
+test("3.25 Sell and Type a card from the phone: one computer each; sold where it was sold; ✍ cost to fill in later", { timeout: 60000 }, async () => {
+  const bot = await startBot();
+  // through the store: a sale of a card this computer never read waits for the one that read it (15 minutes) …
+  S.adds.push({ id: "S1", names: [], kind: "sell", pic: "phone-show-0003-s.jpg", i: 0, cards: [{ name: "2023 Donruss Optic Victor Wembanyama #6", grade: "PSA 10", value: 140 }], price: 125, soldOn: "Card show", payment: "Venmo", buyer: "Mike", by: "Joseph", at: new Date().toISOString() });
+  // … a typed card goes to the computer running the daily jobs; a garbled one never gets in
+  S.adds.push({ id: "T1", names: [], typed: true, kind: "add", pic: "phone-show-0004-s.jpg", cards: [{ name: "1986 Fleer Michael Jordan #57", grade: "PSA 8" }], by: "Dad", at: new Date().toISOString() });
+  S.adds.push({ id: "X1", names: [], kind: "sell", pic: "phone-show-0005-s.jpg", cards: [{ name: "no price" }], at: new Date().toISOString() });
+  const asks = await until(bot, async () => {
+    const a = (await bot.call("GET", "/api/scan/phone-adds")).body;
+    return a.length >= 2 ? a : null;
+  });
+  const s1 = asks.find((a) => a.id === "S1"), t1 = asks.find((a) => a.id === "T1");
+  assert.deepEqual([s1.kind, s1.pic, s1.price, s1.soldOn, s1.payment, s1.buyer, s1.by, s1.mine], ["sell", "phone-show-0003-s.jpg", 125, "Card show", "Venmo", "Mike", "Joseph", false]);
+  assert.deepEqual([t1.typed, t1.kind, t1.cards[0].name, t1.by], [true, "add", "1986 Fleer Michael Jordan #57", "Dad"]);
+  assert.equal(typeof t1.mine, "boolean");
+  assert.ok(!asks.some((a) => a.id === "X1"), "a sale with no price never gets in");
+
+  // on the home Wi-Fi: straight to this computer (always its own), cleaned
+  const d = await bot.call("POST", "/api/scan/phone-add", { kind: "sell", typed: true, pic: "phone-show-0006-s.jpg", cards: [{ name: " 2024 Prizm Caitlin Clark #22 ", grade: "" }], price: "80.555", soldOn: "Mars", payment: "Store credit", by: "Dad" });
+  assert.equal(d.status, 200);
+  const l1 = (await bot.call("GET", "/api/scan/phone-adds")).body.find((a) => a.id === d.body.id);
+  assert.deepEqual([l1.mine, l1.cloud, l1.cards[0].name, l1.cards[0].grade, l1.price, l1.soldOn, l1.payment], [true, false, "2024 Prizm Caitlin Clark #22", "Raw", 80.56, "Card show", "Cash"]);
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "sell", pic: "phone-show-0007-s.jpg" })).status, 400, "no price");
+
+  // what Bulk scan does for the typed sale (not in stock): in and out in one go, ✍ cost to fill in
+  const cust = (await bot.call("POST", "/api/customers", { name: "Mike Smith" })).body;
+  const add = await bot.call("POST", "/api/inventory/many", { items: [{ name: "2024 Prizm Caitlin Clark #22", grade: "Raw", category: "other", qty: 1, cost: 0, costPending: true, status: "in_stock" }] });
+  const id = add.body.rows[0].id;
+  const sale = await bot.call("POST", "/api/show/sale", { items: [{ id, qty: 1, price: 80.56 }], payment: "Cash", soldOn: "Local / cash", buyer: "mike smith", note: "Sold on Dad's phone" });
+  assert.equal(sale.status, 200);
+  assert.equal(sale.body.sale.soldOn, "Local / cash");
+  assert.equal(sale.body.sale.customer, "Mike Smith", "the buyer's name matched a customer");
+  const row = (await bot.call("GET", "/api/inventory")).body.find((r) => r.id === id);
+  assert.deepEqual([row.status, row.soldPrice, row.soldOn, row.payment, row.costPending, row.cost], ["sold", 80.56, "Local / cash", "Cash", true, 0]);
+  assert.equal((await bot.call("GET", "/api/attention")).body.costPending, 1);
+  assert.equal((await bot.call("GET", "/api/books")).body.costPending, 1);
+  // a buyer who isn't a customer goes in the note
+  const add2 = await bot.call("POST", "/api/inventory/many", { items: [{ name: "Some card", grade: "PSA 9", qty: 1, cost: 10, status: "in_stock" }] });
+  await bot.call("POST", "/api/show/sale", { items: [{ id: add2.body.rows[0].id, qty: 1, price: 30 }], payment: "Zelle", buyer: "Walk-up guy" });
+  const row2 = (await bot.call("GET", "/api/inventory")).body.find((r) => r.id === add2.body.rows[0].id);
+  assert.match(row2.notes || row2.note || JSON.stringify(row2), /Sold to Walk-up guy/);
+  assert.equal(row2.soldOn, "Card show", "no where: a show, as before");
+  assert.ok(!row2.costPending);
+
+  // the phone hears it: sold, with the number
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${d.body.id}/done`, { sku: "CRB-0001" })).status, 200);
+  const st = (await bot.call("GET", "/api/scan/phone-status?session=show")).body;
+  const pic = st.pictures?.["phone-show-0006-s.jpg"] || st["phone-show-0006-s.jpg"];
+  assert.deepEqual([pic.stage, pic.typed, pic.sold[0].price, pic.sold[0].sku, pic.cards[0].name], ["read", true, 80.56, "CRB-0001", "2024 Prizm Caitlin Clark #22"]);
+  assert.ok(!(await bot.call("GET", "/api/activity")).body.some((x) => /cards from the phone/.test(x.text) && /Caitlin/.test(x.text)), "a sale isn't logged as an add");
+  // the typed add through the store: done → off the store, and the phone sees it in inventory
+  assert.equal((await bot.call("POST", "/api/scan/phone-adds/T1/done", { sku: "CRB-0002" })).status, 200);
+  assert.ok(S.addsDone.includes("T1"));
+  const t = await until(bot, () => S.statuses.map((s) => s.show?.["phone-show-0004-s.jpg"]).filter(Boolean).pop());
+  assert.deepEqual([t.stage, t.skus], ["added", ["CRB-0002"]]);
+  // a sale that went wrong on the computer says so on the phone
+  S.adds = S.adds.filter((a) => a.id !== "T1");
+  await bot.call("POST", "/api/scan/phone-adds/S1/done", { error: "Those cards were already sold." });
+  const e = (await bot.call("GET", "/api/scan/phone-status?session=show")).body;
+  assert.equal((e.pictures || e)["phone-show-0003-s.jpg"].askError, "Those cards were already sold.");
+
+  // later, at the computer: what was paid → profit is real
+  assert.equal((await bot.call("PATCH", `/api/inventory/${id}`, { cost: 40 })).status, 200);
+  const fixed = (await bot.call("GET", "/api/inventory")).body.find((r) => r.id === id);
+  assert.deepEqual([fixed.cost, Boolean(fixed.costPending)], [40, false]);
+  assert.equal((await bot.call("GET", "/api/attention")).body.costPending, 0);
+  await bot.stop();
+});

@@ -515,6 +515,7 @@ async function loadBooks() {
   const t = b.salesTax;
   $("#shopBody").innerHTML = `
     <div class="totals"><div><span>Sales ${esc(b.year)}</span><b>${usd(b.gross)}</b></div><div><span>Fees</span><b>${usd(b.fees)}</b></div><div><span>Cost of cards sold</span><b>${usd(b.cogs)}</b></div><div><span>Expenses</span><b>${usd(b.expenses)}</b></div><div><span>Net</span><b class="${b.net >= 0 ? "pos" : "neg"}">${usd(b.net)}</b></div></div>
+    ${b.costPending ? `<p class="small"><span class="chip warn">✍ ${b.costPending}</span> sale${b.costPending > 1 ? "s" : ""} in ${esc(b.year)} still without what you paid — cost of cards sold and profit count ${b.costPending > 1 ? "them" : "it"} as free until it's filled in. <button class="small" data-fillcost>Fill in</button></p>` : ""}
     <div class="grid2">
       <div class="panel table-wrap" style="margin:0"><h3 style="margin-top:0">Sales by where they sold</h3><table><tr><th>Where</th><th class="num">Cards</th><th class="num">Sales</th><th class="num">Fees</th><th class="num">Cost</th><th class="num">Profit</th></tr>
         ${b.byChannel.map((c) => `<tr><td>${esc(c.channel)}${c.consigned ? ` <span class="small muted">(${usd(c.consigned)} consigned)</span>` : ""}</td><td class="num">${c.units}</td><td class="num">${usd(c.gross)}</td><td class="num">${usd(c.fees)}</td><td class="num">${usd(c.cost)}</td><td class="num ${c.profit >= 0 ? "pos" : "neg"}">${usd(c.profit)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">No sales in ${esc(b.year)}.</td></tr>`}</table></div>
@@ -534,6 +535,7 @@ async function loadBooks() {
         <table class="small">${b.k1099.map((k) => `<tr><td>${esc(k.platform)}</td><td class="num">recorded ${usd(k.recorded)}</td><td><input type="number" step="0.01" min="0" data-k1099="${esc(k.platform)}" value="${esc(k.reported ?? "")}" placeholder="1099-K $" style="width:110px" aria-label="${esc(k.platform)} 1099-K amount"></td><td class="num ${k.diff ? (Math.abs(k.diff) < 1 ? "pos" : "neg") : ""}">${k.diff == null ? "" : Math.abs(k.diff) < 1 ? "✓ matches" : `${k.diff > 0 ? "+" : ""}${usd(k.diff)} not recorded here`}</td></tr>`).join("") || `<tr><td class="muted">No platform sales in ${esc(b.year)}.</td></tr>`}</table></div>
     </div>
     ${b.consignment.sales ? `<div class="panel small" style="margin-top:.8rem">Consignment ${esc(b.year)}: ${usd(b.consignment.sales)} sold for consignors · ${usd(b.consignment.paidOut)} paid out · <b class="${b.consignment.owed ? "neg" : ""}">${usd(b.consignment.owed)} still owed</b>.</div>` : ""}`;
+  $("#shopBody [data-fillcost]")?.addEventListener("click", () => openCostFill(loadBooks));
   $$("#shopBody [data-k1099]").forEach((i) => (i.onchange = async () => { await fetch("/api/books/1099", json("PUT", { year: b.year, platform: i.dataset.k1099, amount: i.value })); loadBooks(); }));
 }
 

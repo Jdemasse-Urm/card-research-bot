@@ -397,6 +397,8 @@ app.post("/api/settings", async (req, res) => {
   setEnv(vars);
   if (vars.GEMINI_API_KEY) resetClient();
   if ("EBAY_CLIENT_ID" in vars || "EBAY_CLIENT_SECRET" in vars) ebay.resetToken();
+  // 3.25: a key saved here is the business's key — every computer on the shared inventory uses it too
+  if (team.shareKeys(vars)) log(req, `shared the ${Object.keys(vars).filter((k) => team.SHARED_KEYS.includes(k)).map(keyLabel).join(", ")} with the other computers`);
   // a PSA token is kept even when PSA refuses it (an account waiting for approval) — but Save says so
   const psaNow = vars.PSA_API_TOKEN ? await psa.check({ fresh: true }) : null;
   res.json({ ok: true, restartNeeded: restart, warning: psaNow && !psaNow.ok ? psaNow.error : null });
@@ -747,7 +749,11 @@ async function relayTick() {
     // the phone's adds: the store's list is the list (an add another computer finished drops off here too)
     const live = new Set((s.adds || []).map((a) => a.id));
     for (const [id, a] of relay.adds) if (a.cloud && !live.has(id)) relay.adds.delete(id);
-    for (const a of s.adds || []) if (!relay.adds.has(a.id)) relay.adds.set(a.id, { id: a.id, names: a.names || [], paid: a.paid || 0, by: phoneBy(a.by), at: Date.parse(a.at) || Date.now(), cloud: true });
+    for (const a of s.adds || []) {
+      if (relay.adds.has(a.id)) continue;
+      const ask = phoneAsk(a);
+      if (ask) relay.adds.set(a.id, { ...ask, id: a.id, by: phoneBy(a.by), at: Date.parse(a.at) || Date.now(), cloud: true });
+    }
     if (reading) {
       const first = team.runsJobs();
       for (const w of (s.waiting || []).slice(0, 12)) if (first || Date.now() - Date.parse(w.at) > 60000) await takeFromStore(w.name, w.by);
@@ -814,17 +820,41 @@ async function publishStatus() {
 
 // ＋ Add from the phone: the phone (through the store, or on the home Wi-Fi) asks; Bulk scan on the computer that read
 // those pictures adds the cards it trusts (the same Add as its button) and says which it left for a check.
+// 3.25 (Joseph at a show: "scan the card, type the sales price, and later … finalize by saying how much we spent on
+// the card initially"): the same asks also carry a Sell — one card, a read one (pic + i) or one typed on the phone —
+// and typed cards to add. A typed card's pic is a name shaped like a picture's (no picture), so its answer reaches the
+// phone the way a picture's does. Through the store they ride the same docs with no names, so a bot from before 3.25
+// passes them by.
+const SELL_WHERE = ["Card show", "Local / cash", "Facebook", "Whatnot", "eBay", "Other"];
+const isPhonePic = (n) => /^phone-\w+-\d+-[asb]\.jpg$/.test(n);
+function phoneAsk(b = {}) {
+  const money = (v) => (Number.isFinite(+v) && +v > 0 ? Math.round(+v * 100) / 100 : 0);
+  const names = (Array.isArray(b.names) ? b.names : []).map(inboxName).filter(isPhonePic).slice(0, 200);
+  const pic = isPhonePic(inboxName(b.pic)) ? inboxName(b.pic) : "";
+  const cards = (Array.isArray(b.cards) ? b.cards : []).slice(0, 10).map((c) => ({
+    name: store.clean.str(c?.name, 160), grade: store.clean.str(c?.grade, 30) || "Raw", cert: String(c?.cert || "").replace(/\D/g, "").slice(0, 12),
+    value: money(c?.value) || null, url: /^https:\/\/www\.(sportscardspro|pricecharting)\.com\//.test(String(c?.url || "")) ? String(c.url).slice(0, 300) : "",
+  })).filter((c) => c.name);
+  const kind = b.kind === "sell" ? "sell" : "add", typed = b.typed === true || b.typed === "true";
+  const ask = { kind, typed, names, pic, i: Math.max(0, Math.min(50, parseInt(b.i, 10) || 0)), cards, paid: money(b.paid) };
+  if (kind === "sell") Object.assign(ask, { price: money(b.price), soldOn: store.clean.oneOf(b.soldOn, SELL_WHERE, "Card show"), payment: store.clean.oneOf(b.payment, store.PAYMENTS.filter((p) => p !== "Store credit"), "Cash"), buyer: store.clean.str(b.buyer, 80) });
+  const ok = kind === "sell" ? ask.price > 0 && pic && (!typed || cards.length) : typed ? pic && cards.length : names.length;
+  return ok ? ask : null;
+}
+/** Which computer does a Sell or a typed card: one computer each, so a sale is never recorded twice. A sale of a read
+ *  card: the computer that read it (or, after 15 minutes with nobody on it, the one running the daily jobs); a typed
+ *  card: the one running the daily jobs. An ask straight from the phone on the home Wi-Fi reached only this one. */
+const askIsMine = (a) => !a.cloud || !(a.kind === "sell" || a.typed) || (a.typed ? team.runsJobs() : phoneStatus.has(a.pic) || (team.runsJobs() && Date.now() - a.at > 15 * 60000));
 app.post("/api/scan/phone-add", (req, res) => {
-  const names = (Array.isArray(req.body?.names) ? req.body.names : []).map(inboxName).filter((n) => /^phone-\w+-\d+-[asb]\.jpg$/.test(n)).slice(0, 200);
-  if (!names.length) return res.status(400).json({ error: "Which pictures?" });
-  const paid = Number.isFinite(+req.body?.paid) && +req.body.paid > 0 ? Math.round(+req.body.paid * 100) / 100 : 0;
+  const ask = phoneAsk(req.body);
+  if (!ask) return res.status(400).json({ error: req.body?.kind === "sell" ? "What did it sell for?" : "Which pictures?" });
   const id = "L" + crypto.randomBytes(5).toString("hex");
-  relay.adds.set(id, { id, names, paid, by: phoneBy(req.body?.by), at: Date.now(), cloud: false });
+  relay.adds.set(id, { ...ask, id, by: phoneBy(req.body?.by), at: Date.now(), cloud: false });
   res.json({ ok: true, id });
 });
 app.get("/api/scan/phone-adds", (req, res) => {
   if (!isLoopback(req.socket.remoteAddress)) return res.status(403).json({ error: "Only on the computer running the bot." });
-  res.json([...relay.adds.values()]);
+  res.json([...relay.adds.values()].map((a) => ({ ...a, mine: askIsMine(a) })));
 });
 app.post("/api/scan/phone-adds/:id/done", async (req, res) => {
   if (!isLoopback(req.socket.remoteAddress)) return res.status(403).json({ error: "Only on the computer running the bot." });
@@ -834,9 +864,19 @@ app.post("/api/scan/phone-adds/:id/done", async (req, res) => {
   // phone says so on it. A picture this computer doesn't have (the other computer read it) is left alone.
   const left = req.body?.left || {}, missing = new Set(Array.isArray(req.body?.missing) ? req.body.missing : []);
   for (const name of a.names) if (!missing.has(name)) setPhone(name, { addLeft: Math.max(0, Math.min(50, parseInt(left[name], 10) || 0)), addDoneAt: Date.now() });
+  // a Sell or a typed card (3.25): the answer goes on the picture the phone knows it by
+  const error = store.clean.str(req.body?.error, 200);
+  if (a.pic && (a.kind === "sell" || a.typed)) {
+    const sku = store.clean.str(req.body?.sku, 20);
+    const patch = { addDoneAt: Date.now(), askError: error || null };
+    if (!error && a.typed) Object.assign(patch, { stage: a.kind === "sell" ? "read" : "added", typed: true, cards: a.cards.map((c) => ({ name: c.name, grade: c.grade, value: c.value })), skus: sku && a.kind !== "sell" ? [sku] : [] });
+    if (!error && a.kind === "sell") patch.sold = { ...(phoneStatus.get(a.pic)?.sold || {}), [a.typed ? 0 : a.i]: { price: a.price, sku, at: Date.now() } };
+    setPhone(a.pic, patch);
+  }
   relay.adds.delete(a.id);
   if (a.cloud) await mjc.call("DELETE", `/admin/scan/add/${encodeURIComponent(a.id)}`).catch(() => {});
-  log(req, `added ${req.body?.added || 0} cards from the phone`);
+  // (a typed card or a sale is logged by the add and the sale themselves)
+  if (a.kind !== "sell" && !a.typed) log(req, `added ${req.body?.added || 0} cards from the phone`);
   res.json({ ok: true });
 });
 // The phone sends the camera's own JPEG as it is (Content-Type image/jpeg, ?name=) — no re-encoding on the phone and
@@ -1410,7 +1450,12 @@ app.post("/api/show/sale", (req, res) => {
   const payment = store.clean.oneOf(b.payment, store.PAYMENTS, "Cash");
   const lines = (Array.isArray(b.items) ? b.items : []).slice(0, 100);
   if (!lines.length) return res.status(400).json({ error: "Add a card to the sale first." });
-  const customer = b.customerId ? store.customers().find((c) => c.id === String(b.customerId)) : null;
+  // 3.25: a sale from the phone says where (not always a show), and the buyer's name — that customer when the name
+  // matches one, else it goes in the note
+  const buyer = store.clean.str(b.buyer, 80);
+  const customer = b.customerId ? store.customers().find((c) => c.id === String(b.customerId)) : buyer ? store.customers().find((c) => String(c.name).toLowerCase() === buyer.toLowerCase()) || null : null;
+  const soldOn = store.clean.oneOf(b.soldOn, store.PLATFORMS, "Card show");
+  const note = store.clean.str([buyer && !customer ? `Sold to ${buyer}` : "", store.clean.str(b.note, 200)].filter(Boolean).join(" · "), 300);
   if (payment === "Store credit") {
     const want = lines.reduce((n, l) => n + (store.clean.money(l.price) || 0) * (store.clean.int(l.qty) || 1), 0);
     if (!customer) return res.status(400).json({ error: "Pick the customer whose store credit pays for this." });
@@ -1421,17 +1466,17 @@ app.post("/api/show/sale", (req, res) => {
   for (const l of lines) {
     const price = store.clean.money(l.price);
     if (price == null) return res.status(400).json({ error: "Every card needs a price." });
-    const r = store.sellUnits(l.id, { qty: l.qty, soldPrice: price, soldOn: "Card show", soldDate: store.clean.date(b.date), payment, fees: 0, customerId: customer?.id || null });
+    const r = store.sellUnits(l.id, { qty: l.qty, soldPrice: price, soldOn, soldDate: store.clean.date(b.date), payment, fees: 0, note, customerId: customer?.id || null });
     if (!r) continue; // sold elsewhere a moment ago
     web ||= Boolean(r.row.web);
     items.push({ name: r.soldRow.name, grade: r.soldRow.grade, sku: r.soldRow.sku, qty: r.soldRow.qty, price, rowId: r.row.id, soldRowId: r.soldRow.id, split: r.split, prev: r.prev });
   }
   if (!items.length) return res.status(409).json({ error: "Those cards were already sold." });
   const total = Math.round(items.reduce((n, i) => n + i.price * i.qty, 0) * 100) / 100;
-  const sale = store.addShowSale({ by: who(req), payment, total, items, ...(customer ? { customerId: customer.id, customer: customer.name } : {}) });
+  const sale = store.addShowSale({ by: who(req), payment, total, items, ...(soldOn !== "Card show" ? { soldOn } : {}), ...(customer ? { customerId: customer.id, customer: customer.name } : {}) });
   if (payment === "Store credit") store.addCredit(customer.id, -total, "Show sale", who(req));
   for (const x of store.useSupplies({ cards: items.reduce((n, i) => n + i.qty, 0) })) store.addAlert({ kind: "supplies", name: x.name, text: `Down to ${x.onHand}${x.unit ? " " + x.unit : ""} — time to reorder.` });
-  log(req, `sold ${items.reduce((n, i) => n + i.qty, 0)} card${items.length === 1 && items[0].qty === 1 ? "" : "s"} at a show for $${total} (${payment})`);
+  log(req, `sold ${items.reduce((n, i) => n + i.qty, 0)} card${items.length === 1 && items[0].qty === 1 ? "" : "s"} ${soldOn === "Card show" ? "at a show" : `(${soldOn})`} for $${total} (${payment})`);
   if (web) mjc.scheduleSync();
   res.json({ sale, skipped: lines.length - items.length });
 });
@@ -1654,7 +1699,7 @@ app.get("/api/books", (req, res) => {
   const platforms = ["eBay", "Whatnot", "TCGplayer", "MJC site", "Facebook"];
   res.json({
     year, through: end, gross, fees, cogs, expenses, profit: r2(gross - fees - cogs), net: r2(gross - fees - cogs - expenses),
-    byChannel, expensesByKind: byKind,
+    byChannel, expensesByKind: byKind, costPending: sold.filter((r) => r.costPending).length,
     inventory: { start: startInv, purchases, end: endInv, cogs: r2(startInv + purchases - endInv), note: "Cost of cards owned on Jan 1 + cards bought this year − cards owned at year end. Consigned cards aren't yours and aren't counted; boxes opened leave stock when opened." },
     salesTax: { websiteCollected: websiteTax, inPerson, rate, included: s.taxIncluded, due: rate ? r2(s.taxIncluded ? (inPerson * rate) / (100 + rate) : (inPerson * rate) / 100) : null },
     k1099: platforms.map((p) => { const rec = channels[p] ? r2(channels[p].gross) : 0; return { platform: p, recorded: rec, reported: k[p] ?? null, diff: k[p] != null ? r2(k[p] - rec) : null }; }).filter((x) => x.recorded || x.reported != null),
@@ -2651,7 +2696,7 @@ app.get("/api/analytics", (req, res) => {
   const flips = sold.map((r) => {
     const profit = (r.soldPrice - (r.cost || 0)) * r.qty - feeFor(r);
     const days = r.purchased && r.soldDate ? Math.max(0, Math.round((Date.parse(r.soldDate) - Date.parse(r.purchased)) / 86400000)) : null;
-    return { name: r.name, grade: r.grade, soldOn: r.soldOn, cost: r.cost * r.qty, sold: r.soldPrice * r.qty, profit: Math.round(profit * 100) / 100, roi: r.cost ? Math.round((profit / (r.cost * r.qty)) * 1000) / 10 : null, days };
+    return { name: r.name, grade: r.grade, soldOn: r.soldOn, cost: r.cost * r.qty, sold: r.soldPrice * r.qty, profit: Math.round(profit * 100) / 100, roi: r.cost ? Math.round((profit / (r.cost * r.qty)) * 1000) / 10 : null, days, ...(r.costPending ? { costPending: true } : {}) };
   });
   const sum = (arr, f) => arr.reduce((n, x) => n + (f(x) || 0), 0);
   const withDays = flips.filter((f) => f.days != null);
@@ -2677,7 +2722,8 @@ app.get("/api/analytics", (req, res) => {
     years,
     monthly,
     byCategory: Object.values(byCat).sort((a, b) => b.profit - a.profit),
-    best: [...flips].sort((a, b) => b.profit - a.profit).slice(0, 5),
+    // a card whose cost is still to fill in (sold on the phone, 3.25) isn't a flip yet: its profit counts it as free
+    best: [...flips].filter((f) => !f.costPending).sort((a, b) => b.profit - a.profit).slice(0, 5),
     worst: [...flips].sort((a, b) => a.profit - b.profit).slice(0, 5),
     boxes: { count: boxes.length, cost: sum(boxes, (b) => b.cost), soldFor: sum(boxes, (b) => b.soldFor), stillWorth: sum(boxes, (b) => b.stillWorth), result: sum(boxes, (b) => b.result), recent: boxes.slice(0, 25) },
   });
@@ -2716,7 +2762,7 @@ function weekSummary(inv) {
   const since = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
   const sold = inv.filter((r) => r.status === "sold" && r.soldPrice != null && (r.soldDate || "") >= since);
   const profitOf = (r) => (r.soldPrice - (r.cost || 0)) * r.qty - feeFor(r);
-  const best = [...sold].sort((a, b) => profitOf(b) - profitOf(a))[0] || null;
+  const best = [...sold].filter((r) => !r.costPending).sort((a, b) => profitOf(b) - profitOf(a))[0] || null;
   const tickets = mjc.localTickets().filter((t) => (t.created || "") >= since);
   return {
     sales: sold.reduce((n, r) => n + r.qty, 0),
@@ -3004,7 +3050,9 @@ app.get("/api/attention", (_req, res) => {
   }
   const unpriced = store.inventoryView().filter((r) => !r.priceUrl && r.status !== "sold").length;
   const stale = store.inventoryView().filter((r) => r.priceUrl && r.status !== "sold" && (!r.valuedAt || days(r.valuedAt) > 7)).length;
-  res.json({ items: items.slice(0, 30), unpriced, staleValues: stale });
+  // sold or added on the phone before anyone typed what was paid (3.25)
+  const costPending = store.inventoryView().filter((r) => r.costPending).length;
+  res.json({ items: items.slice(0, 30), unpriced, staleValues: stale, costPending });
 });
 const usdText = (n) => (n == null ? "—" : "$" + Number(n).toLocaleString("en-US", { maximumFractionDigits: n < 100 ? 2 : 0 }));
 
@@ -3249,8 +3297,28 @@ team.start({
   onJobs: () => hourly().catch((err) => console.warn("daily jobs failed:", err.message)),
   onPulled: (names) => {
     if (names.includes("inventory")) teamPulledAt = new Date().toISOString();
+    if (names.includes("keys")) useSharedKeys();
   },
 });
+/**
+ * 3.25: the business's keys (Gemini, eBay, PSA, price sites) are the same on every computer on the shared inventory.
+ * The shared copy wins: a key saved on Joseph's PC is the one Dad's Mac uses, with nothing to type there. A key only
+ * this computer has goes up once (never over one already shared).
+ */
+const KEY_LABEL = { GEMINI_API_KEY: "Gemini key", EBAY_CLIENT_ID: "eBay App ID", EBAY_CLIENT_SECRET: "eBay Cert ID", PSA_API_TOKEN: "PSA token", SPORTSCARDSPRO_API_TOKEN: "SportsCardsPro token", PRICECHARTING_API_TOKEN: "PriceCharting token" };
+function keyLabel(k) { return KEY_LABEL[k] || k; }
+function useSharedKeys() {
+  const vars = {};
+  for (const [k, v] of Object.entries(team.sharedKeys())) if ((process.env[k] || null) !== (v || null)) vars[k] = v;
+  if (!Object.keys(vars).length) return;
+  setEnv(vars);
+  if ("GEMINI_API_KEY" in vars) resetClient();
+  if ("EBAY_CLIENT_ID" in vars || "EBAY_CLIENT_SECRET" in vars) ebay.resetToken();
+  if ("PSA_API_TOKEN" in vars) psa.check({ fresh: true }).catch(() => {});
+  store.logActivity(team.deviceName(), `now uses the shared ${Object.keys(vars).map(keyLabel).join(", ")}`);
+}
+// after the first sync of the day's start: take the shared keys, then share any only this computer has
+setTimeout(() => { try { useSharedKeys(); team.seedKeys(); } catch (err) { console.warn("shared keys:", err.message); } }, 12000).unref?.();
 
 // ---------------- start (tries the next port if 3737 is busy) ----------------
 

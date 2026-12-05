@@ -252,6 +252,24 @@ test("two computers, one inventory: start, invite, join, and every change reache
   assert.ok(who.has("Joseph's PC") && who.has("Dad's Mac"), [...who].join(", "));
 });
 
+test("the business's keys: saved once on the PC, Dad's Mac uses the same ones (sealed in the shared copy)", { timeout: 30000 }, async () => {
+  // 12/05 Joseph: "my dad shouldn't have to put in another key — it should run the same thing"
+  const KEY = "AQ." + "k".repeat(40), EBAY = "Joseph-CardBot-PRD-1234567890";
+  const saved = await A.call("POST", "/api/settings", { apiKey: KEY, ebayId: EBAY });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  await A.call("POST", "/api/team/sync");
+  const sealed = zlib.gunzipSync(files.get("keys")).toString("utf8");
+  assert.ok(!sealed.includes(KEY) && !sealed.includes(EBAY), "the cloud copy never holds a key in the clear");
+  await B.call("POST", "/api/team/sync");
+  const env = () => fs.readFileSync(path.join(B.home, ".env"), "utf8");
+  assert.ok(await until(() => env().includes("GEMINI_API_KEY=" + KEY) && env().includes("EBAY_CLIENT_ID=" + EBAY)), "Dad's Mac has the PC's keys without typing them");
+  assert.equal((await B.call("GET", "/api/status")).data.hasKey, true);
+  const st = (await B.call("GET", "/api/team")).data;
+  assert.deepEqual(st.keys.map((k) => k.name).sort(), ["EBAY_CLIENT_ID", "GEMINI_API_KEY"]);
+  assert.equal(st.keys[0].by, "Joseph's PC");
+  assert.ok(!JSON.stringify(st).includes(KEY), "the status names the keys, never shows them");
+});
+
 test("photos: the PC's card photo goes up, and the Mac downloads it", { timeout: 60000 }, async () => {
   assert.ok(await until(async () => (await A.call("GET", `/api/inventory/${PHOTO_ROW}`)).data.photoUrls?.["front.jpg"]), "the PC uploaded it: " + A.log().slice(-800));
   await A.call("POST", "/api/team/sync");

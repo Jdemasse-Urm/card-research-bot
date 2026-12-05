@@ -1,5 +1,37 @@
 # Changelog
 
+## 3.25.0 — sell from the scanner, type a card, fill in what you paid later, one set of keys for both computers
+
+12/05, Joseph at a card show: "if a client is trying to buy a card we should be able to scan the card, type the sales
+price and then later go back to the TCRB platform and finalize by saying how much we spent on the card initially",
+"manually type in information for cards or scan them", and "the Gemini key and eBay credentials on my console need to
+be shared … so my dad shouldn't have to put in another key".
+- **Sell on the scanner.** Every read card's sheet has **Sell**: the price (one tap for its value, 90% or 80%), where
+  (Card show, Local / cash, Facebook, Whatnot, eBay, Other), how it was paid (Cash, Card, Venmo, PayPal, Cash App,
+  Zelle, Trade, Other) and the buyer (optional). The phone remembers where and how for the next sale. On the computer:
+  a card already in inventory (the same PSA cert, or the same price page or name in the same grade) comes out of stock
+  with its real cost; a card that isn't goes in and out in one go, with its photos when this computer read it.
+  The card shows **Sold $126 · CRB-0101** on the phone, there's a Sold filter, and the total says "1 sold for $126".
+- **Type a card** (Upload → Type a card, or T): no picture. Name, grade and PSA cert, then **Sold it** (the same Sell)
+  or **Bought it** (paid, or left empty).
+- **✍ Cost to fill in.** A card sold or added on the phone without what was paid is marked. The computer shows it:
+  - Home → Needs attention: "2 cards sold or added on the phone without what you paid — Fill in";
+  - Inventory → **✍ Cost to fill in**, with a "✍ cost?" in the Paid column;
+  - Books: a warning for the year's sales.
+
+  **Fill in** opens one list with a Paid box for each card and one Save. Until it's filled in, profit counts the card
+  as free, so it can't be Best flip.
+- **One computer does each sale**, so it's never recorded twice. That's the computer that read the card, or for a typed
+  card, the one running the daily jobs. If nobody has a read card's sale after 15 minutes, the jobs computer does it.
+  The activity log says whose phone it came from.
+- **One set of keys for both computers.** The Gemini, eBay, PSA, SportsCardsPro and PriceCharting keys saved in
+  Settings on one computer go to the other through the shared inventory. They're sealed with the store's sync key, so
+  the shared copy never holds them in plain text, and the other computer starts using them at once. Keys already saved
+  on this PC are shared the first time it starts on 3.25. Inventory → MJC store → Setup lists which keys are shared and
+  from which computer (names only).
+- Needs the MJC store's update (1.5.0) for Sell and Type a card from anywhere; until then the scanner says so. On the
+  home Wi-Fi they work at once.
+
 ## 3.24.0 — at a card show: the iPad side by side, what to pay, want-list hits, and a computer that comes back by itself
 
 12/05, Joseph at a card show with the scanner on an iPad: "do a 10-10 on it and make sure my dad's console and my

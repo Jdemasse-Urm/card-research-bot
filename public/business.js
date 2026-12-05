@@ -52,9 +52,10 @@ async function loadDashboard() {
   const backupRow = bkAge > 3 ? `<div class="att-row"><span class="chip bad">Backup</span><span>No backup in ${bkAge === Infinity ? "a while" : Math.floor(bkAge) + " days"} — the bot backs up once a day while it's open.</span><button class="small" data-backupnow>Back up now</button></div>`
     : bk.mirror && bk.mirrorError ? `<div class="att-row"><span class="chip bad">Backup</span><span>Couldn't copy today's backup to your cloud folder (${esc(bk.mirrorError)}).</span><button class="small" data-backupset>Fix</button></div>`
     : !bk.mirror ? `<div class="att-row"><span class="chip">Backup</span><span>Your backups are only on this computer. Keep a copy in OneDrive, iCloud Drive, Dropbox or Google Drive so a dead computer can't take your records.</span><button class="small" data-backupset>Set up</button></div>` : "";
-  const attention = att && (att.items.length || att.unpriced || att.staleValues || backupRow)
+  const attention = att && (att.items.length || att.unpriced || att.staleValues || att.costPending || backupRow)
     ? `<div class="panel"><h3 style="margin-top:0">Needs attention</h3>
        ${att.items.slice(0, 8).map((it) => `<div class="att-row"><span class="chip ${it.type === "value_drop" ? "bad" : "warn"}">${esc({ stale_listing: "Stale listing", unlisted_long: "Not listed", value_drop: "Value drop" }[it.type])}</span><span><b>${esc(it.name)}</b> <span class="muted small">${esc(it.grade)}</span><div class="small">${esc(it.text)}</div></span>${it.suggested ? `<button class="small" data-drop="${esc(it.id)}" data-price="${it.suggested}">Set ${usd(it.suggested)}</button>` : ""}</div>`).join("")}
+       ${att.costPending ? `<div class="att-row"><span class="chip warn">✍ Cost</span><span>${plural(att.costPending, "card")} sold or added on the phone without what you paid — profit counts ${att.costPending > 1 ? "them" : "it"} as free until it's filled in.</span><button class="small" data-fillcost>Fill in</button></div>` : ""}
        ${att.unpriced ? `<div class="att-row"><span class="chip">Unpriced</span><span>${att.unpriced} card${att.unpriced > 1 ? "s" : ""} without a sales page — they never get valued.</span><button class="small" data-findprices>Find prices</button></div>` : ""}
        ${att.staleValues ? `<div class="att-row"><span class="chip">Stale</span><span>${att.staleValues} value${att.staleValues > 1 ? "s" : ""} older than a week.</span><button class="small" data-revalue>Re-value</button></div>` : ""}
        ${backupRow}
@@ -131,6 +132,7 @@ async function loadDashboard() {
   $$("#dash [data-step]").forEach((b) => (b.onclick = () => steps[+b.dataset.step][2]()));
   $$("#dash [data-drop]").forEach((b) => (b.onclick = async () => { await fetch("/api/inventory/" + b.dataset.drop, json("PATCH", { listPrice: b.dataset.price })); toast(`List price set to ${usd(+b.dataset.price)} — update it on the marketplace too`); loadDashboard(); }));
   if ($("#dash [data-findprices]")) $("#dash [data-findprices]").onclick = () => findPricesBulk(loadDashboard);
+  if ($("#dash [data-fillcost]")) $("#dash [data-fillcost]").onclick = () => openCostFill(loadDashboard);
   if ($("#dash [data-revalue]")) $("#dash [data-revalue]").onclick = async (e) => { e.target.disabled = true; await fetch("/api/inventory/refresh", { method: "POST" }); toast("Values refreshed"); loadDashboard(); };
   $("#dash [data-lot]").onclick = () => { goTab("lookup"); $('#lookupMode [data-v="lot"]').click(); };
   if ($("#dash [data-mjc]")) $("#dash [data-mjc]").onclick = () => { invView = "mjc"; goTab("inventory"); };
@@ -196,6 +198,8 @@ const QUICK = {
   sealed: ["📦 Sealed", (r) => r.status !== "sold" && r.kind === "sealed"],
   wnba: ["🏀 WNBA", (r) => r.status !== "sold" && r.category === "basketball" && /\bwnba\b/i.test([r.name, (r.tags || []).join(" "), r.facts?.set, r.priceUrl].join(" "))],
   nocond: ["🔍 Raw, no condition", (r) => r.status !== "sold" && r.kind !== "sealed" && /^raw$/i.test(r.grade) && !r.condition?.scale],
+  // sold or added on the phone before anyone typed what was paid (3.25) — sold ones too, so the filter shows Everything
+  nocost: ["✍ Cost to fill in", (r) => r.costPending],
 };
 const GROUPS = { "": "No grouping", location: "Group by location", category: "Group by category", status: "Group by status", grade: "Group by grade" };
 const groupLabel = (g, r) => (g === "location" ? (r.location ? "📍 " + r.location : "📍 No location") : g === "category" ? CAT_LABEL[r.category] || r.category : g === "status" ? STATUS_LABEL[r.status] : r.grade);
@@ -287,7 +291,7 @@ function drawStock() {
       <td><input type="checkbox" data-sel aria-label="Select ${esc(r.name)}"${invSel.has(r.id) ? " checked" : ""}></td>
       <td><b>${esc(r.name)}</b>${r.kind === "sealed" ? ` <span class="chip">📦 ${esc(r.sealedType || "sealed")}</span>` : r.condition?.scale && /^raw$/i.test(r.grade) ? ` <span class="chip" title="${esc(status.conditions?.[r.condition.scale] || "")}">${esc(r.condition.scale)}</span>` : ""}<div class="small muted">${esc(r.sku || "")}${r.location ? " · 📍" + esc(r.location) : ""}${(r.tags || []).length ? " · " + r.tags.map((t) => "#" + esc(t)).join(" ") : ""}${r.priceUrl ? " · " + link(r.priceUrl, "sales") : ""}${r.addedBy ? " · " + esc(r.addedBy) : ""}</div></td>
       <td class="small">${esc(r.grade)}${r.facts?.certVerified ? ` <span class="chip good" title="PSA's record for cert ${esc(r.facts.cert)} matches this card">✓</span>` : r.facts?.cert && /^PSA\b/i.test(r.grade || "") ? ` <a class="small" href="https://www.psacard.com/cert/${esc(r.facts.cert)}" target="_blank" rel="noopener" title="Check cert ${esc(r.facts.cert)} on psacard.com">verify</a>` : ""}${r.psaPop?.flagged ? ` <span class="chip bad" title="PSA's record for this cert doesn't match the row — see the alert">⚠</span>` : ""}${r.psaPop?.pop != null ? `<div class="muted" title="PSA population at this grade (and higher), checked ${esc(when(r.psaPop.at))}">pop ${esc(r.psaPop.pop)}${r.psaPop.higher != null ? ` · ${esc(r.psaPop.higher)} higher` : ""}</div>` : ""}</td><td class="num">${esc(r.qty)}</td>
-      <td class="num">${usd(r.cost)}</td>
+      <td class="num">${r.costPending ? `<span class="chip warn" title="Sold or added on the phone — type what you paid">✍ cost?</span>` : usd(r.cost)}</td>
       <td class="num">${r.status === "sold" ? `sold ${usd(r.soldPrice)}` : r.priceUrl ? usd(r.value) + (r.spark ? sparkline(r.spark) : "") + trend : `<button class="small" data-findprice title="Link to a sales page so this card gets valued">💲 Find price</button>`}<div class="small muted">${r.status === "sold" ? esc(r.soldOn || "") : r.priceUrl ? `${esc(when(r.valuedAt))}${!r.valuedAt || Date.now() - Date.parse(r.valuedAt) > 7 * 86400000 ? ` <span class="chip warn" title="Older than a week">stale</span> <button class="ghost small" data-revalue aria-label="Re-value now">↻</button>` : ""}` : ""}</div></td>
       <td class="num ${pl == null ? "" : pl >= 0 ? "pos" : "neg"}">${usd(pl)}</td>
       <td><span class="chip st-${r.status}">${esc(STATUS_LABEL[r.status])}</span>${r.status === "listed" && r.listedOn ? `<div class="small muted">${esc(r.listedOn)} ${usd(r.listPrice)}</div>` : ""}${r.web && r.status !== "sold" ? `<div><span class="chip st-web" title="${esc(r.webPricingNote || r.lastPriceReason || "On the MJC website")}">🌐 ${webPrice(r) ? usd(webPrice(r)) : "needs price"}</span></div>` : ""}</td>
@@ -348,7 +352,14 @@ function drawStock() {
   on("[data-allrows]", () => { invLimit = Infinity; drawStock(); });
   on("[data-dense]", () => { invDense = !invDense; store.set("invDense", invDense); drawStock(); });
   on("[data-saveview]", openSaveView);
-  $$("#invBody [data-quick]").forEach((b) => (b.onclick = () => { invFilter.quick = invFilter.quick === b.dataset.quick ? "" : b.dataset.quick; redraw(); }));
+  $$("#invBody [data-quick]").forEach((b) => (b.onclick = () => {
+    invFilter.quick = invFilter.quick === b.dataset.quick ? "" : b.dataset.quick;
+    if (invFilter.quick === "nocost") {
+      invFilter.status = "all";
+      openCostFill(() => loadInventory());
+    }
+    redraw();
+  }));
   $$("#invBody [data-view]").forEach((b) => (b.onclick = () => { Object.assign(invFilter, { q: "", status: "active", category: "", sort: "added", location: "", group: "", quick: "" }, invViews[+b.dataset.view].filter); redraw(); }));
   $$("#invBody [data-unview]").forEach((b) => (b.onclick = async () => {
     const gone = invViews[+b.dataset.unview];
@@ -1261,6 +1272,11 @@ async function phoneAdds() {
   if (scan.running) return;
   const asks = await getJSON("/api/scan/phone-adds").catch(() => []);
   for (const a of asks) {
+    // a Sell, or a card typed on the phone (3.25) — one computer each (the bot says which: a.mine)
+    if (a.kind === "sell" || a.typed) {
+      if (a.mine && !(await phoneSellOrType(a))) return;
+      continue;
+    }
     const pages = a.names.map((n) => scan.pages.find((p) => p.file?.name === n && p.status === "done") || null);
     const mine = pages.filter(Boolean), missing = a.names.filter((_n, i) => !pages[i]);
     if (!mine.length || (missing.length && Date.now() - a.at < 15 * 60000)) continue;
@@ -1270,6 +1286,94 @@ async function phoneAdds() {
     const left = Object.fromEntries(mine.map((p) => [p.file.name, p.cards.filter((c) => !r.doneCards.has(c)).length]));
     await fetch(`/api/scan/phone-adds/${encodeURIComponent(a.id)}/done`, asPhone(json("POST", { left, missing, added: r.doneCards.size }), a.by)).catch(() => {});
   }
+}
+
+/**
+ * Sell and Type a card from the phone (3.25). A sale takes the card out of inventory when it's there (the same PSA
+ * cert, or the same price page or name in the same grade) through the show register's sale; a card that isn't there
+ * goes in and out in one go — with its photos when this computer read it — marked ✍ "cost to fill in", so what was
+ * paid can be typed later. A typed card to add goes in the same way (✍ unless the phone said what was paid).
+ * false = a scan started meanwhile (the next tick does it).
+ */
+async function phoneSellOrType(a) {
+  const done = (body) => fetch(`/api/scan/phone-adds/${encodeURIComponent(a.id)}/done`, asPhone(json("POST", body), a.by)).catch(() => {});
+  const want = a.cards[0] || {};
+  const selling = a.kind === "sell";
+  try {
+    // the card as this computer read it, when it did (its photos and cert come with it)
+    const page = a.typed ? null : scan.pages.find((p) => p.file?.name === a.pic && p.status === "done");
+    const read = page?.cards.find((c) => normName(c.name) === normName(want.name)) || null;
+    const card = read || want;
+    let id = null, sku = "", pending = false;
+    if (selling) {
+      const cert = certOf(card), grade = normName(card.grade || "Raw");
+      const stock = (await getJSON("/api/inventory")).filter((r) => r.status !== "sold");
+      const row = (cert && stock.find((r) => r.facts?.cert === cert)) || stock.find((r) => normName(r.grade || "Raw") === grade && ((card.url && r.priceUrl === card.url) || normName(r.name) === normName(card.name)));
+      if (row) {
+        id = row.id;
+        pending = Boolean(row.costPending);
+      }
+    }
+    if (!id && read) {
+      read.include = true; // asked for by name on the phone: in, whatever its tick
+      const r = await addScanned(null, { cards: [read], paid: selling ? 0 : a.paid, by: a.by, costPending: selling || !a.paid, sold: selling });
+      if (!r) return false;
+      id = r.newIds?.[0] || null;
+      pending = selling || !a.paid;
+    }
+    if (!id) {
+      // typed, or read on a computer that isn't this one: from what the phone says
+      const cert = certOf(want);
+      const r = await fetch("/api/inventory/many", asPhone(json("POST", { items: [{
+        name: want.name, grade: want.grade || "Raw", category: "other", qty: 1, cost: selling ? 0 : a.paid || 0, ...(selling || !a.paid ? { costPending: true } : {}),
+        value: want.value ?? null, priceUrl: want.url || null, location: "", status: "in_stock", purchased: today(), ...(cert ? { facts: { cert } } : {}),
+        notes: `${a.typed ? "Typed" : "Scanned"} on the phone ${today()}${a.by ? ` (${a.by})` : ""}`,
+      }] }), a.by));
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Couldn't add it");
+      id = j.rows?.[0]?.id;
+      sku = j.rows?.[0]?.sku || "";
+      pending = selling || !a.paid;
+    }
+    if (selling) {
+      const r = await fetch("/api/show/sale", asPhone(json("POST", { items: [{ id, qty: 1, price: a.price }], payment: a.payment, soldOn: a.soldOn, buyer: a.buyer, note: `Sold on ${a.by ? a.by + "'s" : "the"} phone` }), a.by));
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Couldn't record the sale");
+      sku = j.sale?.items?.[0]?.sku || sku;
+      toast(`📱 Sold ${want.name} for ${usd(a.price)} (${a.soldOn}, ${a.payment})${pending ? " — ✍ fill in what you paid for it" : ""}`, { ms: 8000 });
+    } else toast(`📱 Added ${want.name} from the phone${pending ? " — ✍ fill in what you paid for it" : ""}`, { ms: 6000 });
+    await done({ sku });
+  } catch (err) {
+    await done({ error: err.message });
+    toast(`📱 ${selling ? "A sale" : "A card"} from the phone didn't go through: ${err.message}`, { error: true });
+  }
+  return true;
+}
+
+/**
+ * ✍ What you paid (3.25): every card sold or added on the phone before anyone typed its cost, in one list with one
+ * Save (each row through the card editor's own save). Until then profit counts the card as free.
+ */
+async function openCostFill(after = null) {
+  const rows = (await getJSON("/api/inventory")).filter((r) => r.costPending).sort((a, b) => String(b.soldDate || b.added || "").localeCompare(String(a.soldDate || a.added || "")));
+  const body = openModal("✍ What you paid", rows.length
+    ? `<p class="small">Sold or added on the phone before anyone typed what was paid. Until it's filled in, profit counts the card as free. Leave a box empty to do it later; 0 means it really was free (a pull, a gift).</p>
+      <form data-cf><div class="table-wrap"><table><tr><th>Card</th><th>Sold</th><th class="num">Paid $</th></tr>
+      ${rows.map((r) => `<tr><td><b>${esc(r.name)}</b><div class="small muted">${esc(r.grade || "")} · ${esc(r.sku || "")}${r.addedBy ? ` · ${esc(r.addedBy)}` : ""}</div></td><td class="small">${r.status === "sold" ? `${usd(r.soldPrice)} · ${esc(r.soldOn || "")}${r.soldDate ? ` · ${esc(r.soldDate)}` : ""}` : `<span class="muted">in stock</span>`}</td><td class="num"><input name="${esc(r.id)}" type="number" min="0" step="0.01" inputmode="decimal" style="width:7rem" aria-label="What you paid for ${esc(r.name)}"></td></tr>`).join("")}
+      </table></div><div class="row"><button class="primary">Save</button></div></form>`
+    : `<p>Nothing to fill in — every card has what you paid. ✓</p>`, { wide: true });
+  const form = $("[data-cf]", body);
+  if (!form) return;
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const filled = [...form.querySelectorAll("input[name]")].filter((i) => i.value.trim() !== "" && Number(i.value) >= 0);
+    if (!filled.length) return toast("Type at least one amount.", { error: true });
+    let saved = 0;
+    for (const i of filled) if ((await fetch(`/api/inventory/${encodeURIComponent(i.name)}`, json("PATCH", { cost: Number(i.value) }))).ok) saved++;
+    modal.close();
+    toast(`Saved what you paid on ${plural(saved, "card")} ✓${saved < filled.length ? ` — ${filled.length - saved} didn't save` : ""}`);
+    if (after) after();
+  };
 }
 
 /** Cards read while Bulk scan wasn't open: a count on its button until it's opened. */
@@ -1777,6 +1881,7 @@ async function addScanned(btn, phone = null) {
         items.push({
           name: c.name, grade: c.grade || "Raw", category: c.category || "other", qty: g.length,
           cost: f.consignorId ? 0 : Math.round((g.reduce((n, x) => n + costEach(x), 0) / g.length) * 100) / 100,
+          ...(phone?.costPending ? { costPending: true } : {}),
           ...(f.consignorId ? { consignorId: f.consignorId } : {}),
           value: c.value ?? null, priceUrl: c.url || null, location: f.location || "", status: f.status, purchased: today(),
           ...(f.sell && f.status !== "grading" ? (g.some(needsCheck) ? ((held += 1), {}) : { web: true }) : {}),
@@ -1807,7 +1912,8 @@ async function addScanned(btn, phone = null) {
   // the added cards leave the list, and a file any of them came from is forgotten on the bot (re-reading
   // that folder later reads it again, and the "have 1" chip shows what's already in)
   const keys = scan.pages.filter((p) => p.cards.some((c) => doneCards.has(c))).map((p) => p.key);
-  if (keys.length) await fetch("/api/scan", json("DELETE", { keys, added: Object.fromEntries(skusOf) })).catch(() => {});
+  // (a card sold from the phone says so on its own picture: not "in inventory")
+  if (keys.length) await fetch("/api/scan", json("DELETE", { keys, added: phone?.sold ? {} : Object.fromEntries(skusOf) })).catch(() => {});
   for (const p of scan.pages) p.cards = p.cards.filter((c) => !doneCards.has(c));
   scan.pages = scan.pages.filter((p) => p.cards.length || p.status !== "done");
   if (btn) delete btn.dataset.busy;
@@ -1820,12 +1926,12 @@ async function addScanned(btn, phone = null) {
     else toast(j.error || "Couldn't record the box opening", { error: true });
     scan.box = null;
   }
-  if (added && phone) toast(`📱 Added ${plural(doneCards.size, "card")} from the phone to inventory ✓`, { ms: 6000 });
+  if (added && phone) { if (!phone.sold) toast(`📱 Added ${plural(doneCards.size, "card")} from the phone to inventory ✓`, { ms: 6000 }); }
   else if (added) toast(`Added ${plural(added, "row")} (${plural(doneCards.size, "card")}) to inventory${f.location ? " in " + f.location : ""} ✓${f.sell ? ` · 🌐 going on the website${held ? ` — ${plural(held, "row")} marked ⚠ kept off until checked` : ""}` : ""}`, { ms: 8000 });
   if (added && f.sell && newIds.length) webReport(newIds);
   scan.inv = await getJSON("/api/inventory").catch(() => scan.inv);
   drawScan();
-  return { added, doneCards };
+  return { added, doneCards, newIds };
 }
 
 // ------------------------------------------------------------------ GRADING
@@ -2582,6 +2688,7 @@ async function loadMjc() {
 // ------------------------------------------------------------------ SHARED INVENTORY (both computers, one set of cards)
 
 const ago = (iso) => (iso ? (Date.now() - Date.parse(iso) < 60000 ? "just now" : when(iso)) : "never");
+const KEY_NAMES = { GEMINI_API_KEY: "Gemini", EBAY_CLIENT_ID: "eBay", EBAY_CLIENT_SECRET: "eBay", PSA_API_TOKEN: "PSA", SPORTSCARDSPRO_API_TOKEN: "SportsCardsPro", PRICECHARTING_API_TOKEN: "PriceCharting" };
 async function teamPanelHtml() {
   const t = await getJSON("/api/team").catch(() => null);
   if (!t) return "";
@@ -2590,6 +2697,7 @@ async function teamPanelHtml() {
       <p class="small">Cards, sales, customers, expenses, shows and research are one shared set on ${t.devices.map((d) => `<b>${esc(d.name)}</b>${d.me ? " (this computer)" : ` <span class="muted">(seen ${esc(ago(d.seenAt))}${d.version ? `, v${esc(d.version)}` : ""})</span>`}`).join(" and ") || "this computer"}. A change on one shows up on the other within about 20 seconds; a computer that was off catches up when it's back.</p>
       <p class="small">In step ${esc(ago(t.lastSyncAt))}${t.pending.length ? ` · <span class="warn">${plural(t.pending.length, "change")} waiting to go up</span>` : ""}${t.lastError ? ` · <span class="bad">${esc(t.lastError)}</span>` : ""} <button class="small" data-tsync>↻ Sync now</button></p>
       <p class="small">The daily jobs (re-pricing, website orders, PSA checks, value history) run on <b>${esc(t.jobs?.name || "—")}</b>${t.runsJobs ? " — this computer" : ""}, so nothing runs twice. If it's off for 20 minutes, the other computer takes over by itself. ${t.jobs?.device !== t.device.id ? `<button class="small" data-tjobs>Run them on this computer</button>` : ""}</p>
+      ${t.keys?.length ? `<p class="small">🔑 Shared keys: ${[...new Map(t.keys.map((k) => [KEY_NAMES[k.name] || k.name, k.by])).entries()].map(([n, by]) => `<b>${esc(n)}</b>${by ? ` <span class="muted">(from ${esc(by)})</span>` : ""}`).join(", ")} — both computers use the same ones, so nobody types a key twice. A key saved in Settings on either computer is shared.</p>` : ""}
       <form class="row" data-tname style="margin:.4rem 0"><label class="small">This computer's name <input name="name" value="${esc(t.device.name)}" maxlength="40" style="width:12rem"></label><button class="small">Save</button></form>
       ${status.canEditSettings ? `<div class="row" style="margin:.4rem 0"><button class="small" data-tinvite>🔑 Invite code for the other computer</button><span class="small muted">paste it there in MJC store → ⚙ Setup. It holds the store's sync key — send it only to your dad.</span></div><div data-tcode></div>` : ""}
       <p class="small muted">Kept per computer, not shared: Google AI spend (the monthly budget counts on each computer), the phone's scan list, Undo. <button class="small" data-tleave>Stop sharing on this computer</button></p>

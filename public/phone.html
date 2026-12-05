@@ -149,6 +149,24 @@
     .st.added { background: color-mix(in srgb, var(--mint) 20%, transparent); color: var(--mint-text); }
     .st.check, .st.retake, .st.have { background: color-mix(in srgb, var(--amber) 20%, transparent); color: var(--amber-text); }
     .st.error { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red-text); }
+    .st.sold, .st.selling { background: color-mix(in srgb, var(--mint) 20%, transparent); color: var(--mint-text); }
+    /* Sell and Type a card (3.25) */
+    #sellForm { display: grid; gap: 12px; }
+    #sellForm label { display: grid; gap: 5px; font-size: 14px; font-weight: 650; color: var(--muted); }
+    #sellForm input { width: 100%; min-height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 17px; outline: none; }
+    #sellForm input:focus { border-color: var(--gold); }
+    #sellForm .money input { min-height: 58px; font: 700 26px var(--num); font-variant-numeric: tabular-nums; }
+    #sellForm .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    #sellForm .lbl { margin: 0 0 -6px; font-size: 14px; font-weight: 650; color: var(--muted); }
+    #sellForm .fine { margin: 0; font-size: 13px; color: var(--muted); }
+    .sellCard { display: grid; gap: 5px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); }
+    .sellCard .nm { font-weight: 650; line-height: 1.3; }
+    .sellCard .meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--muted); }
+    .opts, .quick { display: flex; flex-wrap: wrap; gap: 6px; }
+    .opts button, .quick button { min-height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--raised); color: var(--ink); font-size: 14.5px; font-weight: 650; }
+    .opts button[aria-checked="true"] { background: var(--gold); color: var(--gold-ink); border-color: var(--gold); }
+    .quick button { font-family: var(--num); font-variant-numeric: tabular-nums; }
+    .copy.sell { border-color: var(--gold); color: var(--gold-text); }
     .empty { padding: 26px 16px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 16px; }
     .empty b { color: var(--ink); display: block; margin-bottom: 4px; }
 
@@ -401,9 +419,31 @@
     <div class="pickTwo">
       <button type="button" class="pickBig" id="upCam"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3l1.8-2.5h6.4L17 8.5h3V19H4z" /><circle cx="12" cy="13.2" r="3.4" /></svg><span>Camera<small>Take a picture now</small></span></button>
       <button type="button" class="pickBig" id="upPhotos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M5 17l4.5-4.5 3 3 2.5-2.5L19 17" /></svg><span>Photos<small>Pick from your library — as many as you like</small></span></button>
+      <button type="button" class="pickBig" id="upType"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></svg><span>Type a card<small>No picture — sell it or add it by name</small></span></button>
     </div>
     <div class="actions" style="margin-top:10px"><button type="button" class="btn" id="upCancel">Cancel</button></div>
   </div></dialog>
+  <dialog class="sheet" id="sellSheet" aria-labelledby="sellTitle"><span class="grab" aria-hidden="true"></span><div class="body">
+    <h2 id="sellTitle">Sell</h2>
+    <form id="sellForm" autocomplete="off" novalidate>
+      <div class="sellCard" id="sellCard"></div>
+      <div id="typedFields" style="display:grid;gap:12px">
+        <div class="seg" id="tKind" role="radiogroup" aria-label="Sold it or bought it"><button type="button" role="radio" data-kind="sell" aria-checked="true">Sold it</button><button type="button" role="radio" data-kind="add" aria-checked="false">Bought it</button></div>
+        <label>Card<input name="name" id="tName" maxlength="160" placeholder="2023 Prizm Victor Wembanyama #136" autocapitalize="words" /></label>
+        <div class="pair"><label>Grade<input name="grade" list="gradeList" maxlength="30" placeholder="Raw" /></label><label>PSA cert<input name="cert" inputmode="numeric" maxlength="12" placeholder="optional" /></label></div>
+      </div>
+      <label class="money"><span id="priceLabel">Sold for $</span><input name="price" id="sellPrice" type="number" inputmode="decimal" min="0" step="0.01" /></label>
+      <div class="quick" id="sellQuick"></div>
+      <div id="sellMore" style="display:grid;gap:12px">
+        <p class="lbl">Where</p><div class="opts" id="sellWhere" role="radiogroup" aria-label="Where it sold"></div>
+        <p class="lbl">Paid with</p><div class="opts" id="sellPay" role="radiogroup" aria-label="How it was paid"></div>
+        <label>Buyer<input name="buyer" maxlength="80" placeholder="optional" autocapitalize="words" /></label>
+      </div>
+      <p class="fine" id="sellFine"></p>
+      <div class="actions"><button type="submit" class="btn gold" id="sellGo">Sell</button><button type="button" class="btn" id="sellCancel">Cancel</button></div>
+    </form>
+  </div></dialog>
+  <datalist id="gradeList"><option value="Raw"></option><option value="PSA 10"></option><option value="PSA 9"></option><option value="PSA 8"></option><option value="PSA 7"></option><option value="BGS 9.5"></option><option value="BGS 9"></option><option value="SGC 10"></option><option value="SGC 9.5"></option><option value="CGC 10"></option><option value="CGC 9.5"></option></datalist>
   <dialog class="sheet" id="detail" aria-labelledby="detailTitle"><span class="grab" aria-hidden="true"></span><div class="body"><h2 id="detailTitle"></h2><div id="detailBody"></div></div></dialog>
   <dialog class="sheet" id="welcome" aria-labelledby="welcomeTitle"><span class="grab" aria-hidden="true"></span><div class="body" id="welcomeBody"></div></dialog>
   <dialog class="sheet" id="shareSheet" aria-labelledby="shareTitle"><span class="grab" aria-hidden="true"></span><div class="body"><h2 id="shareTitle">Copy this session</h2><textarea class="share" id="shareText" readonly></textarea><div class="actions" style="margin-top:10px"><button type="button" class="btn" id="shareClose">Done</button></div></div></dialog>

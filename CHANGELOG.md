@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.26.1 — the scanner knows which MJC store it talks to
+
+- The phone asks the store for its version. On a store older than 1.6.0, **Paid**, the card **search** and **It's right — ＋ Add** say they're waiting on the store deploy, and what to do until then, instead of trying. An older store would take "It's right" as a plain ＋ Add and leave the card unchecked without a word. On a store older than 1.5.0, the search says Sell and Type a card wait on it too.
+
 ## 3.26.0 — type a card and pick it from the price guide, Paid on the phone, a cut-off card never goes in
 
 12/05, Joseph at a card show: "if I type in Topps 2025 cooper flag it should display a bunch of options and I should

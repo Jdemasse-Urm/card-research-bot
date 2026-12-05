@@ -41,6 +41,12 @@ const API = CLOUD
   ? { status: (s) => `/scan/status?session=${encodeURIComponent(s)}`, pic: (n) => `/scan/pic/${encodeURIComponent(n)}`, add: "/scan/add" }
   : { status: (s) => `/api/scan/phone-status?session=${encodeURIComponent(s)}`, pic: (n) => `/api/scan/inbox/${encodeURIComponent(n)}`, add: "/api/scan/phone-add" };
 let linkGone = false; // the store said this link was replaced (a new one was made on the computer)
+// which store this phone talks to: Paid, the card search and "It's right" ride the store's 1.6.0. An older one would
+// take "It's right" as a plain ＋ Add and leave the card unchecked, so the phone says what's missing instead of trying.
+let storeVersion = null;
+if (CLOUD) fetch("/health").then((r) => r.json()).then((j) => (storeVersion = j.version || null)).catch(() => {});
+const storeBefore = (v) => CLOUD && storeVersion != null && String(storeVersion).split(".").map(Number).reduce((d, n, k) => d || n - (v.split(".").map(Number)[k] || 0), 0) < 0;
+const STORE_LATER = "it comes with the MJC store's update (1.6.0), which is waiting on the store deploy on the computer.";
 // with no signal at all, the page still opens from the phone (the store's address is https, so it can keep a copy)
 if (CLOUD && "serviceWorker" in navigator) navigator.serviceWorker.register("phone-sw.js").catch(() => {});
 /** "2:45 PM" today, "Nov 5, 2:45 PM" before */
@@ -1244,6 +1250,7 @@ $("#detailBody").onclick = async (e) => {
   }
   const sureBtn = e.target.closest("[data-sure]");
   if (sureBtn && p) {
+    if (storeBefore("1.6.0")) return say(`One-tap ＋ Add for a ⚠ card: ${STORE_LATER} For now, tick it in Bulk scan on the computer.`, "bad");
     $("#detail").close();
     return addPictures([p], { paid: sheetPaid(), sure: [+sureBtn.dataset.sure] });
   }
@@ -1277,6 +1284,7 @@ $("#detailBody").oninput = (e) => {
 async function saveCost(p, i) {
   const paid = Math.round((parseFloat(sheetVals.cost[i]) || 0) * 100) / 100;
   if (sheetVals.cost[i] == null || String(sheetVals.cost[i]).trim() === "" || !(paid >= 0)) return say("Type what you paid for it.", "bad");
+  if (storeBefore("1.6.0")) return say(`Paid from the phone: ${STORE_LATER} Until then it's in ✍ Cost to fill in on the computer.`, "bad");
   const c = p.cards[i], sku = p.sold?.[i]?.sku || skuOf(p, c);
   try {
     const r = await api(API.add, json({ kind: "cost", pic: p.name, i, sku, paid, cards: [{ name: c.name, grade: c.grade }], names: [], by: prefs.who }));
@@ -1416,6 +1424,10 @@ async function runFind(q) {
   q = String(q || "").replace(/\s+/g, " ").trim();
   if (q.length < 3) return say("Type a few words of the card first.", "bad");
   clearTimeout(findTimer);
+  if (storeBefore("1.6.0")) {
+    Object.assign(findState, { q, busy: false, results: [], picked: null, fixed: null, error: storeBefore("1.5.0") ? "Search, Sell and Type a card from here come with the MJC store's update, which is waiting on the store deploy on the computer." : `Search from here: ${STORE_LATER} You can still type the card and add or sell it.` });
+    return drawFind();
+  }
   const seq = ++findState.seq;
   Object.assign(findState, { q, busy: true, error: null, results: [], picked: null, fixed: null });
   drawFind();
@@ -1441,7 +1453,7 @@ async function findThroughStore(q, seq) {
   const res = await api(API.add, json({ kind: "find", pic, q, names: [], by: prefs.who }));
   const j = await res.json().catch(() => ({}));
   if (res.status === 401) linkGone = true;
-  if (res.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("Search needs the MJC store's update (run the store deploy on the computer). You can still type the card and add or sell it.");
+  if (res.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("Search needs the MJC store's update (run the store deploy on the computer).");
   if (!res.ok) throw new Error(j.error || `The store said ${res.status}`);
   const end = Date.now() + 30000;
   while (Date.now() < end && seq === findState.seq) {
@@ -1457,7 +1469,7 @@ $("#tName").oninput = () => {
   if (findState.picked != null) { findState.picked = null; drawFind(); }
   clearTimeout(findTimer);
   const q = $("#tName").value.trim();
-  if (q.length >= 5) findTimer = setTimeout(() => runFind(q), CLOUD ? 1300 : 700);
+  if (q.length >= 5) findTimer = setTimeout(() => runFind(q), storeBefore("1.6.0") ? 0 : CLOUD ? 1300 : 700);
 };
 $("#tName").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); runFind($("#tName").value); } };
 $("#tFind").onclick = () => runFind($("#tName").value);

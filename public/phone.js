@@ -16,7 +16,8 @@ if (location.pathname === "/phone.html" && !/^(localhost|127\.\d+\.\d+\.\d+|\[::
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const usd = (v) => (v == null ? "—" : `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: v < 100 ? 2 : 0, maximumFractionDigits: v < 100 ? 2 : 0 })}`);
+// cents whenever there are any (3.27: a lot's shares — $225.51 + … — have to add up to its $850 on the screen too)
+const usd = (v) => { if (v == null) return "—"; const d = Math.abs(v) < 100 || Math.round(Math.abs(v) * 100) % 100 ? 2 : 0; return `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d })}`; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const ls = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -504,6 +505,7 @@ async function poll() {
       computerName = j.computerName || null;
       let readNow = 0, failedNow = 0;
       const addedSkus = [], soldNow = [], paidNow = [];
+      let editedNow = 0;
       for (const p of pics) {
         const s = j.pictures?.[p.name];
         if (!s || p.stage === "queued") continue;
@@ -515,7 +517,9 @@ async function poll() {
         // a Sell or a typed card the computer has done (3.25): sold, in inventory, or what went wrong
         for (const [k, v] of Object.entries(s.sold || {})) if (!p.sold?.[k]) soldNow.push(v);
         if (s.askError && s.askError !== p.askError && (s.addDoneAt || 0) > (p.askAt || 0) - 120000) say(`Didn't go through on the computer: ${s.askError}`, "bad");
-        Object.assign(p, { stage: s.stage, usd: (s.findUsd || 0) + (s.readUsd || 0), found: s.found ?? p.found, problems: s.problems || p.problems || [], cards: s.cards || p.cards, error: s.error || null, backOf: s.backOf || null, skus: s.skus || p.skus, addLeft: s.addLeft ?? p.addLeft, sold: s.sold || p.sold, askError: s.askError || null, paidSet: s.paidSet || p.paidSet, cardSkus: s.cardSkus || p.cardSkus });
+        Object.assign(p, { stage: s.stage, usd: (s.findUsd || 0) + (s.readUsd || 0), found: s.found ?? p.found, problems: s.problems || p.problems || [], cards: s.cards || p.cards, error: s.error || null, backOf: s.backOf || null, skus: s.skus || p.skus, addLeft: s.addLeft ?? p.addLeft, sold: s.sold || p.sold, askError: s.askError || null, paidSet: s.paidSet || p.paidSet, cardSkus: s.cardSkus || p.cardSkus, inv: s.inv || p.inv || null, removed: s.removed || p.removed || null });
+        // a change made on this phone (3.27) is on the computer now: the card shows what its row says
+        if (p.editAsk && (s.addDoneAt || 0) > (p.askAt || 0) - 120000) { p.editAsk = null; if (!s.askError) editedNow++; }
         for (const k of Object.keys(s.paidSet || {})) if (p.costAsk?.[k]) (delete p.costAsk[k], paidNow.push(s.paidSet[k]));
         if (s.askError && p.costAsk && (s.addDoneAt || 0) > (p.askAt || 0) - 120000) p.costAsk = null;
         if (p.selling && (s.addDoneAt || 0) > (p.askAt || 0) - 120000) p.selling = null;
@@ -528,6 +532,7 @@ async function poll() {
       if (soldNow.length) say(`Sale recorded ✓ ${soldNow.map((v) => `${usd(v.price)}${v.sku ? ` (${v.sku})` : ""}`).join(", ")}`, "good");
       if (soldNow.length && prefs.sound) chime();
       if (paidNow.length) say(`What you paid is saved ✓ ${paidNow.map((v) => `${usd(v.paid)}${v.sku ? ` on ${v.sku}` : ""}`).join(", ")}`, "good");
+      if (editedNow && !soldNow.length && !paidNow.length) say(`Saved on the computer ✓`, "good");
       save();
       draw();
     }
@@ -578,7 +583,15 @@ const edge = (p, c) => c.problem === "cut_off" && (p.cards || []).some((x) => x 
 /** The picture's photo problems that matter: a cut-off card beside a whole one is the next card, not a retake */
 const realProblems = (p) => {
   const all = p.problems || [];
+  // 3.27 (Joseph: "it keeps prompting me to retake the pictures when they come out clear"): glare on a slab or a corner
+  // in shadow is no reason to take it again once every card in it was read — only a card that couldn't be is
+  if (readFine(p)) return [];
   return Math.max(p.found || 0, (p.cards || []).length) - all.length >= 1 ? all.filter((x) => x.problem !== "cut_off") : all;
+};
+/** Every card in the picture (not the slivers at its edge) was read: a name, and no photo problem of its own */
+const readFine = (p) => {
+  const cards = (p.cards || []).filter((c) => !edge(p, c));
+  return cards.length > 0 && cards.every((c) => c.name && !/^unknown\b/i.test(c.name) && !c.problem);
 };
 /** The computer already looked at this picture's add and kept every card for a check */
 /** cards the computer left for a check — never counting a card cut off at the edge (it was never this picture's) */
@@ -587,23 +600,50 @@ const allLeft = (p) => p.stage === "read" && leftOf(p) > 0;
 const canAdd = (p) => p.stage === "read" && !p.typed && !p.backOf && !p.addAsked && !p.replacedBy && !allLeft(p) && (p.cards || []).some((c, i) => trusted(c) && !sold(p, i));
 /** Sold from this phone (3.25): the computer recorded it (p.sold), or the sale is on its way there (p.selling) */
 const sold = (p, i) => p.sold?.[i] || p.selling?.[i] || null;
+/** The number a card went into inventory as: from its sale, its Paid, or the computer's answer for the picture */
+const skuAt = (p, c, i) => p.sold?.[i]?.sku || p.paidSet?.[i]?.sku || skuOf(p, c) || "";
+/** Taken out of inventory: from this phone (✎ Edit → Remove), or its row is gone on the computer */
+const removedAt = (p, c, i) => Boolean(p.removed?.[i]) || Boolean(p.inv?.[skuAt(p, c, i)]?.gone);
+/**
+ * A card as it stands (3.27): what the computer's inventory row says now (name, grade, the price guide's value, the
+ * sticker, what it sold for, what was paid — null = not known yet), else what was read; a change sent from this phone
+ * shows at once, before the computer has it.
+ */
+function cardNow(p, c, i) {
+  const sku = skuAt(p, c, i), r = sku && p.inv?.[sku] && !p.inv[sku].gone ? p.inv[sku] : null;
+  const out = r
+    ? { sku, inInv: true, name: r.n || c.name, grade: r.g || c.grade, value: r.v ?? null, list: r.l ?? null, sold: r.s ?? sold(p, i)?.price ?? null, paid: r.c ?? null, status: r.st || "" }
+    : { sku, inInv: false, name: c.name, grade: c.grade, value: c.value ?? null, list: null, sold: sold(p, i)?.price ?? null, paid: p.paidSet?.[i]?.paid ?? null, status: sold(p, i) ? "sold" : "" };
+  const e = p.editAsk?.[i]?.set;
+  if (e) {
+    if (e.name) out.name = e.name;
+    if (e.grade) out.grade = e.grade;
+    if ("value" in e) out.value = e.value;
+    if ("listPrice" in e) out.list = e.listPrice;
+    if ("cost" in e) out.paid = e.cost;
+    if (e.soldPrice) out.sold = e.soldPrice;
+  }
+  return out;
+}
 /** A picture worth taking again: the reader said so, couldn't read it, or found no card */
 const needsRetake = (p) => !p.replacedBy && !p.backOf && !p.typed && (realProblems(p).length > 0 || p.stage === "error" || (p.stage === "found" && p.found === 0) || (p.stage === "read" && !(p.cards || []).length));
 function cardStatus(p, c) {
   if (p.replacedBy) return "replaced";
   const i = (p.cards || []).indexOf(c);
   if (edge(p, c)) return "edge";
+  if (removedAt(p, c, i)) return "removed";
   if (p.sold?.[i]) return "sold";
   if (p.selling?.[i]) return "selling";
   if (c.have?.cert) return "have";
   if (p.stage === "added") return trusted(c) || p.sure?.[i] || p.cardSkus?.[c.name] ? "added" : "check";
-  if (c.problem) return "retake";
+  // a photo problem on a card that was read anyway (glare on a slab) is a ⚠ to look at, not a retake (3.27)
+  if (c.problem) return c.name && !/^unknown\b/i.test(c.name) ? "check" : "retake";
   if (p.sure?.[i] && p.addAsked) return "adding";
   if (!trusted(c) || allLeft(p)) return "check";
   if (p.addAsked) return "adding";
   return p.stage === "read" ? "ready" : "reading";
 }
-const STATUS_LABEL = { ready: "Ready to add", adding: "Adding…", added: "In inventory", check: "Check on a computer", retake: "Retake", have: "Already in stock", reading: "Reading", replaced: "Replaced", sold: "Sold", selling: "Sale sent", edge: "At the edge — left out" };
+const STATUS_LABEL = { ready: "Ready to add", adding: "Adding…", added: "In inventory", check: "Check on a computer", retake: "Retake", have: "Already in stock", reading: "Reading", replaced: "Replaced", sold: "Sold", selling: "Sale sent", edge: "At the edge — left out", removed: "Taken out" };
 
 // ---- at a card show (3.24): the most to pay, want-list hits, copies already in stock, where a price came from
 
@@ -684,7 +724,7 @@ function drawSoon() {
 function model() {
   const live = pics.filter((p) => !p.replacedBy);
   const rows = [];
-  for (const p of live) if (!p.backOf) (p.cards || []).forEach((c, i) => { if (!edge(p, c)) rows.push({ p, c, i, st: cardStatus(p, c) }); });
+  for (const p of live) if (!p.backOf) (p.cards || []).forEach((c, i) => { if (!edge(p, c) && !removedAt(p, c, i)) rows.push({ p, c, i, st: cardStatus(p, c), now: cardNow(p, c, i) }); });
   const counts = { all: rows.length, ready: 0, check: 0, added: 0 };
   for (const r of rows) {
     if (r.st === "ready") counts.ready++;
@@ -695,11 +735,21 @@ function model() {
   // sold ones leave what's on the table (its value and Pay up to) and get their own total
   const sales = rows.filter((r) => r.st === "sold" || r.st === "selling"), left = rows.filter((r) => !sales.includes(r));
   counts.sold = sales.length;
+  // 3.27 (Joseph: "it says we sold $526 … we should know how much we sold total" and "typing in what we paid for it
+  // shows us our true profits"): from the inventory rows themselves — sold, paid, and profit only where both are known
+  const cents = (n) => Math.round(n * 100) / 100;
+  const known = sales.filter((r) => r.now.paid != null && r.now.sold != null);
   return {
     live, rows, counts,
-    value: left.reduce((n, r) => n + (r.c.value || 0), 0),
-    priced: left.some((r) => r.c.value != null),
-    soldTotal: sales.reduce((n, r) => n + (sold(r.p, r.i)?.price || 0), 0),
+    value: cents(left.reduce((n, r) => n + (r.now.value || 0), 0)),
+    priced: left.some((r) => r.now.value != null),
+    left: left.length,
+    soldTotal: cents(sales.reduce((n, r) => n + (r.now.sold || 0), 0)),
+    paidTotal: cents(rows.reduce((n, r) => n + (r.now.paid || 0), 0)),
+    paidN: rows.filter((r) => r.now.paid != null).length,
+    profit: known.length ? cents(known.reduce((n, r) => n + r.now.sold - r.now.paid, 0)) : null,
+    profitN: known.length,
+    needPaid: sales.length - known.length,
     addValue: ready.reduce((n, r) => n + (r.c.value || 0), 0),
     retakes: live.filter(needsRetake).length,
     waiting: queueCount(),
@@ -870,9 +920,18 @@ const priceless = (r) => r.c.value == null && !["retake", "replaced"].includes(r
 const inFilter = (r, f) => f === "all" || (f === "ready" && r.st === "ready") || (f === "added" && r.st === "added") || (f === "check" && ["check", "retake", "have"].includes(r.st)) || (f === "want" && Boolean(r.c.want)) || (f === "noprice" && priceless(r)) || (f === "sold" && (r.st === "sold" || r.st === "selling"));
 function drawCards(m) {
   const pay = payUp(m.value);
+  const tally = (b, label, cls = "") => `<div class="t ${cls}"><b>${b}</b><span>${label}</span></div>`;
+  const signed = (v) => `${v < 0 ? "−" : ""}${usd(Math.abs(v))}`;
   setHTML($("#sum"), m.rows.length
-    ? `<span class="big">${m.priced ? usd(m.value) : "Not priced yet"}</span><span class="sub">${plural(m.rows.length, "card")}${m.counts.added ? `, ${m.counts.added} in inventory` : ""}${m.counts.check ? `, ${m.counts.check} to check` : ""}${m.counts.sold ? `, ${m.counts.sold} sold for ${usd(m.soldTotal)}` : ""}</span>${pay != null && m.priced ? `<span class="paySum">Pay up to <b>${usd(pay)}</b> for all of them (${prefs.buyPct}% of what they're worth)</span>` : ""}`
+    ? `<div class="tally">${[
+      tally(usd(m.soldTotal), `Sold · ${m.counts.sold}`),
+      tally(m.paidN ? usd(m.paidTotal) : "—", m.paidN ? `Paid · ${m.paidN}` : "Paid"),
+      tally(m.profit == null ? "—" : signed(m.profit), m.profit == null ? "Profit" : `Profit · ${m.profitN} sold`, m.profit == null ? "" : m.profit >= 0 ? "up" : "down"),
+      tally(m.priced ? usd(m.value) : "—", `Not sold · ${m.left}`),
+    ].join("")}</div><span class="sub">${plural(m.rows.length, "card")}${m.counts.added ? `, ${m.counts.added} in inventory` : ""}${m.counts.check ? `, ${m.counts.check} to check` : ""}. Not sold = what the rest are worth in the price guide.</span>${m.needPaid ? `<span class="sub need">✍ ${plural(m.needPaid, "sold card")} without what you paid${m.profitN ? ` — profit counts the ${m.profitN} with it` : ""}. Tap one → ✎ Edit → Paid.</span>` : ""}${pay != null && m.priced ? `<span class="paySum">Pay up to <b>${usd(pay)}</b> for all of them (${prefs.buyPct}% of what they're worth)</span>` : ""}`
     : `<span class="sub">Nothing read yet this session.</span>`);
+  $("#pickBtn").setAttribute("aria-pressed", String(Boolean(picking)));
+  $("#pickBtn").textContent = picking ? "Done" : "Select";
   setHTML($("#buySeg"), BUY_STEPS.map((p) => `<button type="button" role="radio" data-buy="${p}" aria-checked="${prefs.buyPct === p}">${p ? `${p}%` : "Off"}</button>`).join(""));
   setHTML($("#notesCards"), notesHTML());
   for (const b of $$("#viewSeg [data-view]")) b.setAttribute("aria-selected", String(b.dataset.view === prefs.view));
@@ -889,10 +948,16 @@ function drawCards(m) {
     const label = FILTERS.find(([f]) => f === prefs.filter)?.[1].toLowerCase();
     setHTML($("#cardList"), rows.length
       ? rows.map((r) => {
-        const pay = payUp(r.c.value);
+        const now = r.now, pay = payUp(now.value);
         const sale = sold(r.p, r.i);
-        const val = sale ? `${usd(sale.price)}<small>sold</small>` : r.c.value != null ? `${usd(r.c.value)}${pay != null ? `<small>pay ≤ ${usd(pay)}</small>` : ""}` : priceless(r) ? `<small class="none">No price</small>` : "—";
-        return `<button type="button" class="row" data-name="${esc(r.p.name)}"><img alt="" src="${thumbOf(r.p)}" loading="lazy"><span><span class="nm">${esc(r.c.name)}</span><span class="meta">${gradeChip(r.c.grade)}<span class="st ${r.st}">${STATUS_LABEL[r.st]}</span>${showMarks(r.c)}<span>#${r.p.n}${skuFor(r.p, r.c) ? ` · ${esc(skuFor(r.p, r.c))}` : ""}</span></span></span><span class="val">${val}</span></button>`;
+        const val = sale ? `${usd(now.sold ?? sale.price)}<small>sold</small>` : now.value != null ? `${usd(now.value)}${pay != null ? `<small>pay ≤ ${usd(pay)}</small>` : ""}` : priceless(r) ? `<small class="none">No price</small>` : "—";
+        const money = `${now.list != null ? `<span>🏷 ${usd(now.list)}</span>` : ""}${now.paid != null ? `<span>paid ${usd(now.paid)}</span>` : sale ? `<span>✍ paid?</span>` : ""}`;
+        const inner = `<img alt="" src="${thumbOf(r.p)}" loading="lazy"><span><span class="nm">${esc(now.name)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${r.st}">${STATUS_LABEL[r.st]}</span>${showMarks(r.c)}${money}<span>#${r.p.n}${now.sku || skuFor(r.p, r.c) ? ` · ${esc(now.sku || skuFor(r.p, r.c))}` : ""}</span></span></span><span class="val">${val}</span>`;
+        if (picking) {
+          const ok = pickable(r), on = ok && picking.has(pickKey(r));
+          return `<button type="button" class="row pick" data-pick="${esc(pickKey(r))}" aria-pressed="${on}"${ok ? "" : " disabled"}><span class="tick" aria-hidden="true">✓</span>${inner}</button>`;
+        }
+        return `<button type="button" class="row" data-name="${esc(r.p.name)}">${inner}</button>`;
       }).join("")
       : !m.rows.length
         ? `<div class="empty"><b>No cards yet</b>Take a picture on the Scan tab. Each card shows up here with its value.</div>`
@@ -900,7 +965,8 @@ function drawCards(m) {
   } else {
     setHTML($("#picGrid"), pics.length ? [...pics].reverse().map(tileHTML).join("") : `<div class="empty" style="grid-column:1/-1"><b>No pictures yet</b>Pictures you take show up here with where each one is.</div>`);
   }
-  showDock(m.counts.ready > 0 && !linkGone, m);
+  showDock(m.counts.ready > 0 && !linkGone && !picking, m);
+  drawLotBar(m);
 }
 function caption(p) {
   if (p.replacedBy) return [`Replaced by #${p.replacedBy}`, ""];
@@ -1059,23 +1125,38 @@ function openDetail(p) {
     const why = edge(p, c) ? "At the edge of the picture — another card beside this one. It's left out: not counted, never added. Take its own picture if you want it." : c.have ? (c.have.cert ? `Already in inventory as ${c.have.sku} — the same slab (same PSA cert). It won't be added again.` : `You already have this card in this grade: ${c.have.sku}.`) : c.check ? `⚠ ${c.check}` : c.problem ? `${PROBLEM[c.problem] || c.problem} — retake it` : "";
     // where the value came from, and the way to check it by hand (3.24): the price page it was read off, eBay sold
     const page = priceLink(c.url), pay = payUp(c.value);
+    const now = cardNow(p, c, i);
     const facts = [
-      c.value == null && p.stage !== "reading" && !c.problem ? "No price found for this exact card — check eBay's sold listings." : "",
+      c.value == null && now.value == null && p.stage !== "reading" && !c.problem ? "No price found for this exact card — check eBay's sold listings." : "",
       c.value != null && c.matched ? `Value from the ${esc(c.grade || "raw")} sales of ${esc(c.matched)}.` : "",
       pay != null ? `Pay up to ${usd(pay)} (${prefs.buyPct}% of ${usd(c.value)}).` : "",
       c.want ? `★ On your want list${c.want.max != null ? ` — up to ${usd(c.want.max)}` : ""}${c.want.n > 1 ? ` (${c.want.n} entries)` : ""}.` : "",
       c.owned ? `You have ${plural(c.owned, "copy")} of this card in stock (any grade).`.replace("copys", "copies") : "",
-      p.sold?.[i] ? `Sold for ${usd(p.sold[i].price)}${p.sold[i].sku ? ` — ${esc(p.sold[i].sku)}` : ""}. What you paid can go in below, or on the computer (✍ Cost to fill in).` : "",
+      p.sold?.[i] && !now.inInv ? `Sold for ${usd(p.sold[i].price)}${p.sold[i].sku ? ` — ${esc(p.sold[i].sku)}` : ""}. What you paid can go in below, or on the computer (✍ Cost to fill in).` : "",
       !p.sold?.[i] && p.selling?.[i] ? `Sold for ${usd(p.selling[i].price)} — it's recorded as soon as Card Research Bot has it on a computer.` : "",
-      p.paidSet?.[i] ? `Paid ${usd(p.paidSet[i].paid)} ✓${p.paidSet[i].sku ? ` (${esc(p.paidSet[i].sku)})` : ""}` : p.costAsk?.[i] ? `Paid ${usd(p.costAsk[i].paid)} — saving it…` : "",
+      now.inInv ? "" : p.paidSet?.[i] ? `Paid ${usd(p.paidSet[i].paid)} ✓${p.paidSet[i].sku ? ` (${esc(p.paidSet[i].sku)})` : ""}` : p.costAsk?.[i] ? `Paid ${usd(p.costAsk[i].paid)} — saving it…` : "",
+      p.editAsk?.[i] ? "Saving your changes on the computer…" : "",
     ].filter(Boolean);
+    // 3.27: in inventory → its four prices as the computer has them, and ✎ Edit (name, grade, value, sticker, sold, paid)
+    const editing = sheetVals.edit?.i === i && now.inInv;
+    const four = now.inInv ? `<div class="four">${[["Guide", now.value], ["Sticker", now.list], ["Sold", now.status === "sold" ? now.sold : null], ["Paid", now.paid]].map(([k, v]) => `<span><small>${k}</small><b>${v == null ? "—" : usd(v)}</b></span>`).join("")}</div>` : "";
+    const ev = editing ? sheetVals.edit.vals : null;
+    const numIn = (k, label, ph = "") => `<label>${label}<input data-e="${k}" type="number" inputmode="decimal" min="0" step="0.01" placeholder="${ph}" value="${esc(ev[k] ?? "")}"></label>`;
+    const editBox = editing ? `<div class="editBox">
+      <label>Card<input data-e="name" maxlength="160" autocapitalize="words" value="${esc(ev.name ?? "")}"></label>
+      <div class="pair"><label>Grade<input data-e="grade" list="gradeList" maxlength="30" value="${esc(ev.grade ?? "")}"></label>${numIn("value", "Price guide $", "none")}</div>
+      <div class="pair">${numIn("listPrice", "Sticker $", "none")}${numIn("cost", "Paid $", "not known")}</div>
+      ${now.status === "sold" ? numIn("soldPrice", "Sold for $") : ""}
+      <div class="actions"><button type="button" class="btn gold" data-esave="${i}">Save</button><button type="button" class="btn" data-ecancel="${i}">Cancel</button>${now.status !== "sold" ? `<button type="button" class="btn danger" data-eremove="${i}">Take out of inventory</button>` : ""}</div>
+    </div>` : "";
     // 3.26: an added card takes what was paid right here; a ⚠ card its person knows is right goes in with one tap
-    const paidLine = (st === "added" || st === "sold") && !p.paidSet?.[i] && !p.costAsk?.[i]
+    const paidLine = !now.inInv && (st === "added" || st === "sold") && !p.paidSet?.[i] && !p.costAsk?.[i]
       ? `<span class="paidLine"><input type="number" inputmode="decimal" min="0" step="0.01" data-costin="${i}" placeholder="What you paid $" value="${esc(sheetVals.cost[i] ?? "")}" aria-label="What you paid for ${esc(c.name)}"><button type="button" class="copy" data-cost="${i}">Save</button></span>` : "";
     const canSure = st === "check" && !c.problem && !c.have && p.stage === "read" && !p.backOf && !p.replacedBy && !p.typed && !p.addAsked;
     sureAny ||= canSure;
     const links = `<span class="links">${page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">Price page</a>` : ""}<a href="${esc(soldLink(c))}" target="_blank" rel="noopener noreferrer">eBay sold</a></span>`;
-    return `<div class="cardLine"><span class="nm">${esc(c.name)}</span><span class="val">${c.value == null ? "No price" : usd(c.value)}</span><span class="meta">${gradeChip(c.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" ? links : ""}</div>`;
+    const canEdit = now.inInv && !editing && !p.editAsk?.[i] && st !== "removed";
+    return `<div class="cardLine"><span class="nm">${esc(now.name)}</span><span class="val">${now.value == null ? "No price" : usd(now.value)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${now.sku ? `<span>${esc(now.sku)}</span>` : ""}${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>` : ""}${canEdit ? `<button type="button" class="copy edit" data-edit="${i}">✎ Edit</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${four}${editBox}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" && st !== "removed" ? links : ""}</div>`;
   });
   const retakes = realProblems(p).map((x) => `<li>${esc(x.position || "The card")}: ${esc(PROBLEM[x.problem] || x.problem)}</li>`);
   const n = (p.cards || []).filter((c, i) => trusted(c) && !sold(p, i)).length;
@@ -1093,7 +1174,7 @@ function openDetail(p) {
     ${retakes.length ? `<p style="margin:8px 0 2px;color:var(--amber-text)">Retake it:</p><ul style="margin:0 0 8px">${retakes.join("")}</ul>` : ""}
     ${cards.join("")}
     ${leftOf(p) ? `<p style="color:var(--amber-text)">${plural(leftOf(p), "card")} left for a check on a computer (⚠, already in stock, or the back of a card).</p>` : ""}
-    ${cards.length && !p.replacedBy ? `<p class="muted" style="font-size:13px">Fix anything wrong in Bulk scan on the computer: each fix teaches the reader.</p>` : ""}
+    ${cards.length && !p.replacedBy ? `<p class="muted" style="font-size:13px">${(p.cards || []).some((c, i) => cardNow(p, c, i).inInv) ? "In inventory: ✎ Edit changes it right here. " : "Sell or ＋ Add it, then ✎ Edit changes its sticker, what you paid and the rest from here. "}Fixing a wrong read in Bulk scan on the computer also teaches the reader.</p>` : ""}
     <div class="actions acts">${acts}</div>`);
   $("#detail").dataset.name = p.name;
   if (!$("#detail").open) $("#detail").showModal();
@@ -1236,7 +1317,18 @@ $("#toast").onclick = () => say("");
 $("#shareClose").onclick = () => $("#shareSheet").close();
 $("#welcome").addEventListener("close", () => { ls.set("phoneWelcome", true); if ($("#whoFirst")) setWho($("#whoFirst").value); }); // swiped away: the name typed still counts
 // a picture, wherever it's shown (the card just read, a card row, a picture tile) opens its sheet
-for (const el of [$("#just"), $("#strip"), $("#cardList"), $("#picGrid")]) el.onclick = (e) => { const b = e.target.closest("[data-name]"); if (b) openDetail(byName(b.dataset.name)); };
+for (const el of [$("#just"), $("#strip"), $("#cardList"), $("#picGrid")]) el.onclick = (e) => {
+  // picking cards for a lot (3.27): a tap ticks the card instead of opening it
+  const pick = e.target.closest("[data-pick]");
+  if (pick && picking) {
+    if (pick.disabled) return;
+    picking.has(pick.dataset.pick) ? picking.delete(pick.dataset.pick) : picking.add(pick.dataset.pick);
+    lotPlan = null;
+    return draw();
+  }
+  const b = e.target.closest("[data-name]");
+  if (b) openDetail(byName(b.dataset.name));
+};
 $("#mini").onclick = (e) => { if (e.target.closest("[data-go]")) setTab("cards"); };
 $("#tab-history").onclick = (e) => {
   const s = e.target.closest("[data-share]");
@@ -1258,6 +1350,22 @@ $("#detailBody").onclick = async (e) => {
   }
   const costBtn = e.target.closest("[data-cost]");
   if (costBtn && p) return saveCost(p, +costBtn.dataset.cost);
+  // ✎ Edit (3.27): the card's row as the computer has it, changed here
+  const editBtn = e.target.closest("[data-edit]");
+  if (editBtn && p) {
+    const i = +editBtn.dataset.edit, now = cardNow(p, p.cards[i], i);
+    sheetVals.edit = { i, vals: { name: now.name, grade: now.grade || "Raw", value: now.value ?? "", listPrice: now.list ?? "", cost: now.paid ?? "", soldPrice: now.status === "sold" ? now.sold ?? "" : "" } };
+    openDetail(p);
+    return setTimeout(() => $(`#detailBody [data-e="${now.list == null ? "listPrice" : "name"}"]`)?.focus(), 60);
+  }
+  if (e.target.closest("[data-ecancel]") && p) { sheetVals.edit = null; return openDetail(p); }
+  const esave = e.target.closest("[data-esave]");
+  if (esave && p) return saveEdit(p, +esave.dataset.esave);
+  const erem = e.target.closest("[data-eremove]");
+  if (erem && p) {
+    const i = +erem.dataset.eremove, now = cardNow(p, p.cards[i], i);
+    return twoTaps(`remove|${p.name}|${i}`, `Tap again to take ${now.sku || "it"} out of inventory (it goes to the trash on the computer — it can be put back there).`, () => sendEdit(p, i, { remove: true }));
+  }
   const sellBtn = e.target.closest("[data-sell]");
   if (sellBtn && p) {
     $("#detail").close();
@@ -1278,9 +1386,195 @@ for (const d of $$("dialog.sheet")) d.addEventListener("click", (e) => { if (e.t
 // (not while a box on it is being typed in: a redraw would take the keyboard away)
 const refreshSheet = () => { if ($("#detail").open && !$("#detailBody").contains(document.activeElement)) openDetail(byName($("#detail").dataset.name)); };
 $("#detailBody").oninput = (e) => {
-  if (e.target.id === "sheetPaid") sheetVals.paid = e.target.value;
+  if (e.target.dataset.e && sheetVals.edit) sheetVals.edit.vals[e.target.dataset.e] = e.target.value;
+  else if (e.target.id === "sheetPaid") sheetVals.paid = e.target.value;
   else if (e.target.dataset.costin != null) sheetVals.cost[e.target.dataset.costin] = e.target.value;
 };
+/**
+ * ✎ Edit → Save (3.27, Joseph at a show: "I should be able to pick a card and change the information manually … we
+ * should also be able to remove edit or add from here"): only what changed goes to the computer, which saves it on the
+ * card's own inventory row (the card editor's save) and the phone shows the row again. An amount left empty is "not
+ * known": Paid → ✍ Cost to fill in; a sticker or a guide value taken off.
+ */
+function saveEdit(p, i) {
+  const c = p.cards[i], now = cardNow(p, c, i), ev = sheetVals.edit?.vals || {};
+  if (!now.inInv) return say("This card isn't in inventory yet — Sell or ＋ Add it first.", "bad");
+  const num = (v) => (String(v ?? "").trim() === "" ? null : Math.round(parseFloat(v) * 100) / 100);
+  const set = {};
+  const name = String(ev.name ?? "").replace(/\s+/g, " ").trim(), grade = String(ev.grade ?? "").replace(/\s+/g, " ").trim() || "Raw";
+  if (!name) return say("The card needs a name.", "bad");
+  if (name !== now.name) set.name = name;
+  if (grade !== (now.grade || "Raw")) set.grade = grade;
+  for (const [k, cur, label] of [["value", now.value, "Price guide"], ["listPrice", now.list, "Sticker"], ["cost", now.paid, "Paid"]]) {
+    const v = num(ev[k]);
+    if (v != null && !(v >= 0)) return say(`${label}: type an amount, or leave it empty.`, "bad");
+    if (v !== (cur ?? null)) set[k] = v;
+  }
+  if (now.status === "sold") {
+    const v = num(ev.soldPrice);
+    if (!(v > 0)) return say("Sold for: type what it sold for.", "bad");
+    if (v !== now.sold) set.soldPrice = v;
+  }
+  if (!Object.keys(set).length) {
+    sheetVals.edit = null;
+    openDetail(p);
+    return say("Nothing changed.");
+  }
+  return sendEdit(p, i, set);
+}
+async function sendEdit(p, i, set) {
+  if (storeBefore("1.7.0")) return say("Changing a card from here comes with the MJC store's update (1.7.0), waiting on the store deploy on the computer. Until then, change it on the computer.", "bad");
+  const c = p.cards[i], sku = cardNow(p, c, i).sku;
+  try {
+    const r = await api(API.add, json({ kind: "edit", pic: p.name, i, sku, cards: [{ name: c.name, grade: c.grade }], names: [], data: { set, sku }, by: prefs.who }));
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) linkGone = true;
+    if (CLOUD && r.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("the MJC store needs its update for this (run the store deploy on the computer)");
+    if (!r.ok) throw new Error(j.error || `The computer said ${r.status}`);
+    p.askAt = Date.now();
+    p.editAsk = { ...(p.editAsk || {}), [i]: { set, at: Date.now() } };
+    sheetVals.edit = null;
+    say(set.remove ? `Taking ${sku} out of inventory…` : `Saving the changes on ${sku}…`, "good");
+  } catch (err) {
+    const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
+    say(`Not saved: ${offline ? "no signal — press Save again when you have one (what you typed is still here)" : err.message}`, "bad");
+  } finally {
+    save();
+    draw();
+    if ($("#detail").open) openDetail(p);
+    poll();
+  }
+}
+
+// ---- Sell as a lot (3.27, Joseph: "I should be able to select all the cards we sold and then type in how much we sold
+// the batch for, the AI should do all the math on it"). Select on the Cards tab, tick the cards, Sell as a lot: the
+// total is split over them by their sticker prices (else what they're worth, else evenly) to the cent, and each goes
+// to the computer as its own sale with its share — the same Sell as one card — with the lot in the sale's note.
+
+let picking = null; // the cards ticked for a lot ("picture|place"), while picking
+let lotPlan = null; // the lot being sold: { total, by, items: [{ key, price, sent }] } — kept while a send is unfinished
+let lotBy = null; // the split chosen on the sheet; null = the best one there is
+const pickKey = (r) => `${r.p.name}|${r.i}`;
+const pickable = (r) => canSell(r.p, r.c, r.st);
+const pickedRows = () => (lastModel || model()).rows.filter((r) => picking?.has(pickKey(r)) && pickable(r));
+/** Which splits the ticked cards allow: by sticker when every one has a sticker, by value when every one has a value */
+function splitsFor(rows) {
+  const out = [];
+  if (rows.length && rows.every((r) => r.now.list > 0)) out.push("sticker");
+  if (rows.length && rows.every((r) => r.now.value > 0)) out.push("value");
+  out.push("even");
+  return out;
+}
+/** The lot's total over its cards, to the cent: each card's share by weight, the odd cents to the biggest remainders */
+function lotShares(rows, total, by) {
+  const w = rows.map((r) => (by === "sticker" ? r.now.list : by === "value" ? r.now.value : 1) || 0);
+  const sum = w.reduce((a, b) => a + b, 0), cents = Math.round(total * 100);
+  if (!(cents > 0) || !(sum > 0)) return rows.map(() => 0);
+  const exact = w.map((x) => (cents * x) / sum), out = exact.map(Math.floor);
+  let left = cents - out.reduce((a, b) => a + b, 0);
+  for (const k of exact.map((x, k) => k).sort((a, b) => (exact[b] - out[b]) - (exact[a] - out[a]))) { if (left <= 0) break; out[k]++; left--; }
+  return out.map((c) => c / 100);
+}
+function drawLotBar(m) {
+  const bar = $("#lotBar");
+  const on = Boolean(picking) && prefs.tab === "cards";
+  bar.hidden = !on;
+  if (!on) return;
+  const rows = pickedRows(), worth = rows.reduce((n, r) => n + (r.now.value || 0), 0), stick = rows.reduce((n, r) => n + (r.now.list || 0), 0);
+  $("#lotBtn").textContent = rows.length >= 2 ? `Sell ${rows.length} cards as a lot` : "Tick the cards sold together";
+  $("#lotBtn").disabled = rows.length < 2;
+  $("#lotNote").textContent = rows.length ? `${plural(rows.length, "card")} ticked${stick ? ` · stickers ${usd(stick)}` : ""}${worth ? ` · worth ${usd(worth)}` : ""}. Done (top) stops picking.` : `Tick each card that went in the lot (${m.rows.filter(pickable).length} can be sold). Done (top) stops picking.`;
+  document.documentElement.style.setProperty("--dock", `${bar.offsetHeight}px`);
+}
+function drawLot() {
+  const rows = lotPlan ? lotPlan.items.map((x) => ({ ...x, r: (lastModel || model()).rows.find((r) => pickKey(r) === x.key) })).filter((x) => x.r) : pickedRows().map((r) => ({ key: pickKey(r), r }));
+  const total = lotPlan ? lotPlan.total : Math.round((parseFloat($("#lotTotal").value) || 0) * 100) / 100;
+  const ways = splitsFor(rows.map((x) => x.r));
+  const by = lotPlan ? lotPlan.by : ways.includes(lotBy) ? lotBy : ways[0];
+  const shares = lotPlan ? lotPlan.items.map((x) => x.price) : lotShares(rows.map((x) => x.r), total, by);
+  const LABEL = { sticker: "By sticker", value: "By value", even: "Evenly" };
+  setHTML($("#lotSplit"), ["sticker", "value", "even"].map((w) => `<button type="button" role="radio" data-split="${w}" aria-checked="${w === by}"${ways.includes(w) && !lotPlan ? "" : " disabled"}>${LABEL[w]}</button>`).join(""));
+  const weight = (r) => (by === "sticker" ? `sticker ${usd(r.now.list)}` : by === "value" ? `worth ${usd(r.now.value)}` : "an even share");
+  setHTML($("#lotList"), rows.map((x, k) => `<div><span class="nm">${esc(x.r.now.name)}</span><span class="px">${total > 0 ? usd(shares[k]) : "—"}</span><small>${gradeChip(x.r.now.grade)} ${weight(x.r)}${x.r.now.sku ? ` · ${esc(x.r.now.sku)}` : ""}${x.sent ? " · ✓ sent" : ""}</small></div>`).join("")
+    + (total > 0 ? `<div class="sum2"><span class="nm">${plural(rows.length, "card")}</span><span class="px">${usd(shares.reduce((a, b) => a + b, 0))}</span><small>${by === "sticker" ? `Each card's share of ${usd(total)} is its sticker's share of ${usd(rows.reduce((n, x) => n + (x.r.now.list || 0), 0))}.` : by === "value" ? `Each card's share of ${usd(total)} is its value's share of ${usd(rows.reduce((n, x) => n + (x.r.now.value || 0), 0))}.` : `${usd(total)} split evenly.`} The cents add up to the total.</small></div>` : ""));
+  setHTML($("#lotWhere"), optsHTML(SELL_WHERE, prefs.soldOn));
+  setHTML($("#lotPay"), optsHTML(SELL_PAY, prefs.payment));
+  $("#lotTitle").textContent = `Sell ${plural(rows.length, "card")} as a lot`;
+  $("#lotGo").textContent = lotPlan ? `Send the rest (${lotPlan.items.filter((x) => !x.sent).length})` : total > 0 ? `Sell the lot for ${usd(total)}` : "Sell";
+  $("#lotFine").textContent = "Each card comes out of inventory as its own sale with its share (a card not in inventory goes in and out in one go). What you paid can go in later: tap a card → ✎ Edit → Paid.";
+  $("#lotTotal").disabled = Boolean(lotPlan);
+}
+function openLot() {
+  const rows = pickedRows();
+  if (rows.length < 2) return say("Tick at least two cards for a lot.", "bad");
+  if (storeBefore("1.5.0")) return say("Selling from here comes with the MJC store's update, waiting on the store deploy on the computer.", "bad");
+  if (!lotPlan) $("#lotTotal").value = "";
+  drawLot();
+  $("#lotSheet").showModal();
+  if (!lotPlan) setTimeout(() => $("#lotTotal").focus(), 60);
+}
+async function sendLot(e) {
+  e.preventDefault();
+  if (!lotPlan) {
+    const rows = pickedRows(), total = Math.round((parseFloat($("#lotTotal").value) || 0) * 100) / 100;
+    const ways = splitsFor(rows), by = ways.includes(lotBy) ? lotBy : ways[0];
+    if (rows.length < 2) return say("Tick at least two cards for a lot.", "bad");
+    if (!(total > 0)) { say("Type what the lot sold for.", "bad"); return $("#lotTotal").focus(); }
+    const shares = lotShares(rows, total, by);
+    if (shares.some((x) => !(x >= 0.01))) return say("A card's share would be $0 — split it evenly, or check the total.", "bad");
+    lotPlan = { total, by, items: rows.map((r, k) => ({ key: pickKey(r), price: shares[k], sent: false })) };
+  }
+  $("#lotGo").disabled = true;
+  const all = lotPlan.items.length;
+  let failed = null;
+  for (const x of lotPlan.items.filter((y) => !y.sent)) {
+    const [name, idx] = [x.key.slice(0, x.key.lastIndexOf("|")), +x.key.slice(x.key.lastIndexOf("|") + 1)];
+    const p = byName(name), c = p?.cards?.[idx];
+    if (!c || sold(p, idx)) { x.sent = true; continue; }
+    try {
+      const r = await api(API.add, json({ kind: "sell", typed: false, pic: p.name, i: idx, names: [], by: prefs.who, price: x.price, soldOn: prefs.soldOn, payment: prefs.payment, buyer: "", cards: [{ name: c.name, grade: c.grade, value: c.value ?? null, url: c.url || "" }], data: { lot: { total: lotPlan.total, n: all, by: lotPlan.by } } }));
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) linkGone = true;
+      if (CLOUD && r.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("the MJC store needs its update for Sell (run the store deploy on the computer)");
+      if (!r.ok) throw new Error(j.error || `The computer said ${r.status}`);
+      p.askAt = Date.now();
+      p.selling = { ...(p.selling || {}), [idx]: { price: x.price, at: Date.now() } };
+      x.sent = true;
+    } catch (err) {
+      failed = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false ? "no signal — press Send the rest when you have one (the ones sent are kept)" : err.message;
+      break;
+    }
+  }
+  $("#lotGo").disabled = false;
+  const sentN = lotPlan.items.filter((x) => x.sent).length;
+  if (failed) {
+    say(`${sentN} of ${all} sent, then: ${failed}`, "bad");
+    drawLot();
+  } else {
+    say(`Lot sold for ${usd(lotPlan.total)}: ${plural(all, "card")}, ${lotPlan.by === "sticker" ? "split by sticker" : lotPlan.by === "value" ? "split by value" : "split evenly"} — recording them.`, "good");
+    lotPlan = null;
+    picking = null;
+    $("#lotSheet").close();
+  }
+  save();
+  draw();
+  poll();
+}
+$("#pickBtn").onclick = () => {
+  picking = picking ? null : new Set();
+  lotPlan = null;
+  if (picking && prefs.filter !== "all" && prefs.filter !== "added") setPref("filter", "all");
+  draw();
+  if (picking) say("Tick the cards sold together, then Sell as a lot.");
+};
+$("#lotBtn").onclick = openLot;
+$("#lotForm").onsubmit = sendLot;
+$("#lotCancel").onclick = () => $("#lotSheet").close();
+$("#lotTotal").oninput = drawLot;
+$("#lotSplit").onclick = (e) => { const b = e.target.closest("[data-split]"); if (b && !b.disabled) { lotBy = b.dataset.split; drawLot(); } };
+$("#lotWhere").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) { setPref("soldOn", b.dataset.v); drawLot(); } };
+$("#lotPay").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) { setPref("payment", b.dataset.v); drawLot(); } };
+
 /** What was paid for a card already in inventory (3.26, Joseph: "I just added a Jordan card … but I wasn't able to add
  *  how much I paid for it"): the computer puts it on that card's row (by its number) and the phone shows it saved. */
 async function saveCost(p, i) {

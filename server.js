@@ -594,7 +594,7 @@ try {
 const PHONE_FILE = path.join(INBOX, "phone-status.json");
 const phoneStatus = new Map();
 // the phone scanner through the MJC store (see relayTick): its key, the page put there, statuses to publish, adds asked
-const relay = { key: null, activeAt: 0, pageSent: null, busy: false, error: null, dirty: new Set(), pubTimer: null, adds: new Map() };
+const relay = { key: null, activeAt: 0, pageSent: null, busy: false, error: null, dirty: new Set(), pubTimer: null, adds: new Map(), invSig: new Map() };
 try {
   for (const [n, v] of Object.entries(JSON.parse(fs.readFileSync(PHONE_FILE, "utf8")))) if (Date.now() - v.at < 7 * 86400000) phoneStatus.set(n, v);
 } catch {
@@ -661,10 +661,34 @@ function forShow(c) {
 app.get("/api/scan/phone-status", (req, res) => {
   // several sessions: pictures a phone carried into a new session keep their own session's name
   const sessions = String(req.query.session || "").split(",").map((s) => s.replace(/\W/g, "")).filter(Boolean).slice(0, 5);
-  const out = {};
-  for (const [n, v] of phoneStatus) if (sessions.some((s) => n.startsWith(`phone-${s}-`))) out[n] = v;
-  res.json({ pictures: out, computer: inboxSeenAt ? Math.round((Date.now() - inboxSeenAt) / 1000) : null });
+  const out = [];
+  for (const [n, v] of phoneStatus) if (sessions.some((s) => n.startsWith(`phone-${s}-`))) out.push([n, v]);
+  res.json({ pictures: withInv(out), computer: inboxSeenAt ? Math.round((Date.now() - inboxSeenAt) / 1000) : null });
 });
+/**
+ * What the computer has on each card a phone picture went into (3.27 — Joseph at a show: "show the price Gemini gives +
+ * our sticker price + what we sold it for + what we paid", and "pick a card and change the information manually"): the
+ * inventory row as it is now, by its number, so the phone shows (and edits) the real thing, not what it was told at the
+ * time. Short keys keep a busy day's session small. c: what was paid (null = not known yet, ✍); gone: not in inventory.
+ */
+function invOf(st, bySku) {
+  const skus = new Set([...(st.skus || []), ...Object.values(st.cardSkus || {}), ...Object.values(st.sold || {}).map((v) => v?.sku), ...Object.values(st.paidSet || {}).map((v) => v?.sku), ...Object.values(st.removed || {}).map((v) => v?.sku)].filter(Boolean));
+  if (!skus.size) return null;
+  const out = {};
+  for (const sku of skus) {
+    const r = bySku.get(sku);
+    out[sku] = !r ? { gone: 1 } : { n: r.name, g: r.grade || "Raw", v: r.value ?? null, l: r.listPrice ?? null, s: r.status === "sold" ? r.soldPrice ?? null : null, c: r.costPending ? null : r.cost ?? 0, st: r.status, ...(r.status === "sold" && r.payment ? { pay: r.payment } : {}) };
+  }
+  return out;
+}
+const invIndex = () => new Map(store.inventoryView().map((r) => [r.sku, r]));
+/** Picture statuses with their cards' inventory rows (searches carry none) */
+function withInv(entries, bySku = invIndex()) {
+  return Object.fromEntries(entries.map(([n, v]) => {
+    const inv = v.stage === "find" ? null : invOf(v, bySku);
+    return [n, inv ? { ...v, inv } : v];
+  }));
+}
 let inboxSeenAt = 0; // when the computer's Bulk scan last looked for phone pictures (the phone says if nobody is)
 const qr = (url) => QRCode.toString(url, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
 /** This computer's Tailscale address (100.64.0.0/10), if it's on a tailnet — a phone with Tailscale on reaches it there
@@ -755,6 +779,7 @@ async function relayTick() {
       if (ask?.kind === "find") findSoon(ask, a.id, Date.parse(a.at) || Date.now());
       else if (ask) relay.adds.set(a.id, { ...ask, id: a.id, by: phoneBy(a.by), at: Date.parse(a.at) || Date.now(), cloud: true });
     }
+    invChanged();
     if (reading) {
       const first = team.runsJobs();
       for (const w of (s.waiting || []).slice(0, 12)) if (first || Date.now() - Date.parse(w.at) > 60000) await takeFromStore(w.name, w.by);
@@ -790,6 +815,26 @@ async function takeFromStore(given, by) {
   }
   await mjc.call("DELETE", `/admin/scan/pic/${encodeURIComponent(name)}`);
 }
+/**
+ * A card changed in inventory (edited on a computer or on the phone, sold, its cost filled in) reaches the phone within
+ * a relay tick (3.27): each session of the last two days is published again when what its cards' rows say has changed.
+ */
+function invChanged() {
+  const bySku = invIndex(), sigs = new Map();
+  for (const [n, v] of phoneStatus) {
+    const s = n.match(/^phone-(\w+)-/)?.[1];
+    if (!s || v.stage === "find" || Date.now() - (v.at || 0) > 2 * 86400000) continue;
+    const inv = invOf(v, bySku);
+    if (inv) sigs.set(s, (sigs.get(s) || "") + n + JSON.stringify(inv));
+  }
+  for (const [s, sig] of sigs) {
+    const h = crypto.createHash("sha1").update(sig).digest("base64");
+    if (relay.invSig.get(s) !== h) {
+      relay.invSig.set(s, h);
+      publishSoon(`phone-${s}-`);
+    }
+  }
+}
 /** What was read goes to the store for the phone (a session at a time, a moment after the last change). */
 function publishSoon(name) {
   const s = String(name).match(/^phone-(\w+)-/)?.[1];
@@ -802,9 +847,10 @@ async function publishStatus() {
   // Type a card searches (3.26) are read by the phone within seconds; old ones aren't sent again (the store drops them too)
   for (const [n, v] of phoneStatus) if (v.stage === "find" && Date.now() - (v.at || 0) > 10 * 60000) phoneStatus.delete(n);
   const sessions = {};
+  const bySku = invIndex();
   for (const s of [...relay.dirty].slice(0, 20)) {
     relay.dirty.delete(s);
-    sessions[s] = Object.fromEntries([...phoneStatus].filter(([n]) => n.startsWith(`phone-${s}-`)));
+    sessions[s] = withInv([...phoneStatus].filter(([n]) => n.startsWith(`phone-${s}-`)), bySku);
   }
   if (!Object.keys(sessions).length) return;
   try {
@@ -839,15 +885,37 @@ function phoneAsk(b = {}) {
     value: money(c?.value) || null, url: /^https:\/\/www\.(sportscardspro|pricecharting)\.com\//.test(String(c?.url || "")) ? String(c.url).slice(0, 300) : "",
   })).filter((c) => c.name);
   // 3.26: "cost" = what was paid for a card already added (by its number, else its name); "find" = Type a card's search
-  const kind = ["sell", "cost", "find"].includes(b.kind) ? b.kind : "add", typed = b.typed === true || b.typed === "true";
+  // 3.27: "edit" = a card's details changed on the phone (its own inventory row, by number); it rides the store's
+  // 1.7.0 asks with its own data
+  const kind = ["sell", "cost", "find", "edit"].includes(b.kind) ? b.kind : "add", typed = (b.typed === true || b.typed === "true") && kind !== "edit";
   const ask = { kind, typed, names, pic, i: Math.max(0, Math.min(50, parseInt(b.i, 10) || 0)), cards, paid: money(b.paid) };
+  const data = b.data && typeof b.data === "object" && !Array.isArray(b.data) ? b.data : {};
   if (kind === "sell") Object.assign(ask, { price: money(b.price), soldOn: store.clean.oneOf(b.soldOn, SELL_WHERE, "Card show"), payment: store.clean.oneOf(b.payment, store.PAYMENTS.filter((p) => p !== "Store credit"), "Cash"), buyer: store.clean.str(b.buyer, 80) });
+  // one card of a lot sold together (3.27: "select all the cards we sold and then type in how much we sold the batch
+  // for"): the lot's total and size go in the sale's note
+  if (kind === "sell" && data.lot && typeof data.lot === "object") {
+    const total = money(data.lot.total), n = Math.max(0, Math.min(100, parseInt(data.lot.n, 10) || 0));
+    if (total && n > 1) ask.lot = { total, n, by: store.clean.oneOf(data.lot.by, ["sticker", "value", "even"], "even") };
+  }
+  if (kind === "edit") {
+    // only what was sent changes; an amount left empty is "not known" (Paid → ✍, a sticker or a guide value taken off)
+    const d = data.set && typeof data.set === "object" ? data.set : {}, set = {};
+    const amt = (v) => (v === null || v === "" ? null : Number.isFinite(+v) && +v >= 0 && +v < 1e7 ? Math.round(+v * 100) / 100 : undefined);
+    if (store.clean.str(d.name, 160)) set.name = store.clean.str(d.name, 160);
+    if ("grade" in d) set.grade = store.clean.str(d.grade, 30) || "Raw";
+    for (const k of ["value", "listPrice", "cost"]) if (k in d && amt(d[k]) !== undefined) set[k] = amt(d[k]);
+    if ("soldPrice" in d && amt(d.soldPrice) > 0) set.soldPrice = amt(d.soldPrice);
+    if ("payment" in d && store.PAYMENTS.includes(d.payment) && d.payment !== "Store credit") set.payment = d.payment;
+    if (d.remove === true) set.remove = true;
+    Object.assign(ask, { sku: store.clean.str(b.sku || data.sku, 24), set }); // data.sku: a 1.7.0 store kept no sku on an edit
+  }
   if (kind === "cost") Object.assign(ask, { cost: Number.isFinite(+b.paid) && b.paid !== "" && b.paid != null && +b.paid >= 0 ? Math.round(+b.paid * 100) / 100 : null, sku: store.clean.str(b.sku, 24) });
   if (kind === "find") ask.q = store.clean.str(b.q, 120);
   // ⚠ cards the phone's person looked at and said are right ("It's right — ＋ Add"), by picture and name
   if (kind === "add") ask.sure = (Array.isArray(b.ok) ? b.ok : []).slice(0, 50).map((x) => ({ pic: isPhonePic(inboxName(x?.pic)) ? inboxName(x.pic) : "", name: store.clean.str(x?.name, 160) })).filter((x) => x.pic && x.name);
   const ok = kind === "sell" ? ask.price > 0 && pic && (!typed || cards.length)
     : kind === "cost" ? pic && ask.cost != null && (ask.sku || cards.length)
+    : kind === "edit" ? pic && ask.sku && Object.keys(ask.set).length
     : kind === "find" ? pic && ask.q.length >= 3
     : typed ? pic && cards.length : names.length;
   return ok ? ask : null;
@@ -877,10 +945,10 @@ app.get("/api/scan/find", async (req, res) => {
 /** Which computer does a Sell or a typed card: one computer each, so a sale is never recorded twice. A sale of a read
  *  card: the computer that read it (or, after 15 minutes with nobody on it, the one running the daily jobs); a typed
  *  card: the one running the daily jobs. An ask straight from the phone on the home Wi-Fi reached only this one. */
-const askIsMine = (a) => !a.cloud || !(a.kind === "sell" || a.kind === "cost" || a.typed) || (a.typed ? team.runsJobs() : phoneStatus.has(a.pic) || (team.runsJobs() && Date.now() - a.at > 15 * 60000));
+const askIsMine = (a) => !a.cloud || !(a.kind === "sell" || a.kind === "cost" || a.kind === "edit" || a.typed) || (a.typed ? team.runsJobs() : phoneStatus.has(a.pic) || (team.runsJobs() && Date.now() - a.at > 15 * 60000));
 app.post("/api/scan/phone-add", (req, res) => {
   const ask = phoneAsk(req.body);
-  if (!ask || ask.kind === "find") return res.status(400).json({ error: req.body?.kind === "sell" ? "What did it sell for?" : req.body?.kind === "cost" ? "What did you pay?" : "Which pictures?" });
+  if (!ask || ask.kind === "find") return res.status(400).json({ error: req.body?.kind === "sell" ? "What did it sell for?" : req.body?.kind === "cost" ? "What did you pay?" : req.body?.kind === "edit" ? "Nothing to change on that card." : "Which pictures?" });
   const id = "L" + crypto.randomBytes(5).toString("hex");
   relay.adds.set(id, { ...ask, id, by: phoneBy(req.body?.by), at: Date.now(), cloud: false });
   res.json({ ok: true, id });
@@ -919,10 +987,23 @@ app.post("/api/scan/phone-adds/:id/done", async (req, res) => {
   for (const name of a.names) if (!missing.has(name)) setPhone(name, { addLeft: Math.max(0, Math.min(50, parseInt(left[name], 10) || 0)), addDoneAt: Date.now() });
   // a Sell or a typed card (3.25): the answer goes on the picture the phone knows it by
   const error = store.clean.str(req.body?.error, 200);
-  if (a.pic && (a.kind === "sell" || a.kind === "cost" || a.typed)) {
+  if (a.pic && (a.kind === "sell" || a.kind === "cost" || a.kind === "edit" || a.typed)) {
     const sku = store.clean.str(req.body?.sku, 20);
     const patch = { addDoneAt: Date.now(), askError: error || null };
     if (!error && a.kind === "cost") patch.paidSet = { ...(phoneStatus.get(a.pic)?.paidSet || {}), [a.i]: { paid: a.cost, sku, at: Date.now() } };
+    // an edit (3.27): the inventory row is the truth (it comes with the status); what the phone keeps of its own follows it
+    if (!error && a.kind === "edit") {
+      const cur = phoneStatus.get(a.pic) || {}, s = a.set || {};
+      if (s.soldPrice && cur.sold?.[a.i]) patch.sold = { ...cur.sold, [a.i]: { ...cur.sold[a.i], price: s.soldPrice } };
+      if ("cost" in s) {
+        const ps = { ...(cur.paidSet || {}) };
+        if (s.cost == null) delete ps[a.i];
+        else ps[a.i] = { paid: s.cost, sku, at: Date.now() };
+        patch.paidSet = ps;
+      }
+      if (s.remove) patch.removed = { ...(cur.removed || {}), [a.i]: { sku, at: Date.now() } };
+      patch.edited = { ...(cur.edited || {}), [a.i]: Date.now() };
+    }
     if (!error && a.typed && a.kind !== "cost") Object.assign(patch, { stage: a.kind === "sell" ? "read" : "added", typed: true, cards: a.cards.map((c) => ({ name: c.name, grade: c.grade, value: c.value })), skus: sku && a.kind !== "sell" ? [sku] : [] });
     if (!error && a.kind === "sell") patch.sold = { ...(phoneStatus.get(a.pic)?.sold || {}), [a.typed ? 0 : a.i]: { price: a.price, sku, at: Date.now() } };
     setPhone(a.pic, patch);
@@ -1466,6 +1547,8 @@ app.patch("/api/inventory/:id", (req, res) => {
   const before = store.inventoryView().find((r) => r.id === req.params.id);
   const row = store.updateInventory(req.params.id, req.body || {}, who(req));
   if (!row) return res.status(404).json({ error: "not found" });
+  // a sold card's price fixed afterwards (3.27): its show sale says the same, so the day's total adds up
+  if (before?.status === "sold" && row.status === "sold" && row.soldPrice != null && row.soldPrice !== before.soldPrice) store.repriceShowSale(row.id, row.soldPrice);
   if (before && before.status !== "sold" && row.status === "sold") log(req, `sold ${row.name} for $${row.soldPrice ?? "?"}${row.soldOn ? " on " + row.soldOn : ""}`);
   else if (before && before.status !== row.status) log(req, `marked ${row.name} as ${row.status.replace("_", " ")}`);
   if (row.web && !before?.web) log(req, `put ${row.name} on the MJC website`);

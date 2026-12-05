@@ -1274,7 +1274,7 @@ async function phoneAdds() {
   const asks = await getJSON("/api/scan/phone-adds").catch(() => []);
   for (const a of asks) {
     // a Sell, or a card typed on the phone (3.25) — one computer each (the bot says which: a.mine)
-    if (a.kind === "sell" || a.kind === "cost" || a.typed) {
+    if (a.kind === "sell" || a.kind === "cost" || a.kind === "edit" || a.typed) {
       if (a.mine && !(await phoneSellOrType(a))) return;
       continue;
     }
@@ -1332,6 +1332,38 @@ async function phoneSellOrType(a) {
     }
     return true;
   }
+  // a card's details changed on the phone (3.27): its own row, by number — the card editor's own save. Paid left
+  // empty is "not known" (✍); a sold card's price fixes its show sale too (the server does that on the save).
+  if (a.kind === "edit") {
+    try {
+      const inv = await getJSON("/api/inventory");
+      const row = a.sku && inv.find((r) => r.sku === a.sku);
+      if (!row) throw new Error(`${a.sku || "that card"} isn't in inventory`);
+      const s = a.set || {};
+      if (s.remove) {
+        if (row.status === "sold") throw new Error(`${row.sku} is sold — undo its sale on a computer first`);
+        const r = await fetch(`/api/inventory/${encodeURIComponent(row.id)}`, asPhone({ method: "DELETE" }, a.by));
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't remove it");
+        toast(`📱 ${row.name} (${row.sku}) taken out of inventory — it's in the trash`, { ms: 6000 });
+      } else {
+        const patch = {};
+        for (const k of ["name", "grade", "value", "listPrice"]) if (k in s) patch[k] = s[k];
+        if ("cost" in s) Object.assign(patch, s.cost == null ? { cost: 0, costPending: true } : { cost: s.cost, costPending: false });
+        if (row.status === "sold" && s.soldPrice > 0) patch.soldPrice = s.soldPrice;
+        if (row.status === "sold" && s.payment) patch.payment = s.payment;
+        if (!Object.keys(patch).length) throw new Error("nothing to change");
+        const r = await fetch(`/api/inventory/${encodeURIComponent(row.id)}`, asPhone(json("PATCH", patch), a.by));
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't save it");
+        const said = [patch.name && patch.name !== row.name ? "name" : "", "grade" in patch && patch.grade !== row.grade ? `grade ${patch.grade}` : "", "listPrice" in patch ? `sticker ${patch.listPrice == null ? "off" : usd(patch.listPrice)}` : "", "soldPrice" in patch ? `sold ${usd(patch.soldPrice)}` : "", "cost" in s ? `paid ${s.cost == null ? "not known (✍)" : usd(s.cost)}` : "", "value" in patch ? `value ${patch.value == null ? "off" : usd(patch.value)}` : ""].filter(Boolean);
+        toast(`📱 ${row.sku} ${patch.name || row.name}: ${said.join(", ") || "saved"} ✓`, { ms: 6000 });
+      }
+      await done({ sku: row.sku });
+    } catch (err) {
+      await done({ error: err.message });
+      toast(`📱 A change from the phone didn't save: ${err.message}`, { error: true });
+    }
+    return true;
+  }
   try {
     // the card as this computer read it, when it did (its photos and cert come with it)
     const page = a.typed ? null : scan.pages.find((p) => p.file?.name === a.pic && p.status === "done");
@@ -1371,7 +1403,8 @@ async function phoneSellOrType(a) {
       if (want.url && id) await fetch(`/api/inventory/${encodeURIComponent(id)}/revalue`, { method: "POST" }).catch(() => {});
     }
     if (selling) {
-      const r = await fetch("/api/show/sale", asPhone(json("POST", { items: [{ id, qty: 1, price: a.price }], payment: a.payment, soldOn: a.soldOn, buyer: a.buyer, note: `Sold on ${a.by ? a.by + "'s" : "the"} phone` }), a.by));
+      const lot = a.lot ? ` · one of ${a.lot.n} cards sold together for ${usd(a.lot.total)} (its share by ${a.lot.by === "sticker" ? "sticker price" : a.lot.by === "value" ? "value" : "an even split"})` : "";
+      const r = await fetch("/api/show/sale", asPhone(json("POST", { items: [{ id, qty: 1, price: a.price }], payment: a.payment, soldOn: a.soldOn, buyer: a.buyer, note: `Sold on ${a.by ? a.by + "'s" : "the"} phone${lot}` }), a.by));
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || "Couldn't record the sale");
       sku = j.sale?.items?.[0]?.sku || sku;

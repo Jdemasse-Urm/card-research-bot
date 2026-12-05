@@ -182,6 +182,45 @@
     .paidLine input, .sheetPaid input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: 650 17px var(--num); }
     .paidLine .copy { min-height: 44px; padding: 0 16px; font-size: 14px; border-color: var(--gold); color: var(--gold-text); }
     .sheetPaid { width: 100%; font-size: 14px; font-weight: 650; color: var(--muted); }
+    /* 3.27: the day's money at the top of Cards, four prices on a card, its editor, and picking cards for a lot */
+    .tally { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; width: 100%; margin: 0 0 4px; }
+    .tally .t { padding: 10px 10px 8px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); min-width: 0; }
+    .tally b { display: block; font: 750 22px/1.1 var(--num); font-variant-numeric: tabular-nums; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tally .t > span { display: block; margin-top: 3px; font-size: 12.5px; color: var(--muted); }
+    .tally .up b { color: var(--mint-text); }
+    .tally .down b { color: var(--red-text); }
+    .sum .need { color: var(--amber-text); width: 100%; font-size: 14px; }
+    @media (max-width: 400px) { .tally { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .four { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+    .four span { padding: 6px 8px; border-radius: 10px; background: var(--raised); min-width: 0; }
+    .four small { display: block; font-size: 11.5px; color: var(--muted); }
+    .four b { font: 700 16px var(--num); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .copy.edit { border-color: var(--gold); color: var(--gold-text); }
+    .editBox { grid-column: 1 / -1; display: grid; gap: 10px; margin-top: 8px; padding: 12px; border-radius: 14px; border: 1px solid var(--gold); background: var(--surface); }
+    .editBox label { display: grid; gap: 4px; font-size: 13px; font-weight: 650; color: var(--muted); }
+    .editBox input { width: 100%; min-height: 46px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--raised); color: var(--ink); font-size: 17px; outline: none; }
+    .editBox input[type="number"] { font: 650 18px var(--num); font-variant-numeric: tabular-nums; }
+    .editBox input:focus { border-color: var(--gold); }
+    .editBox .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .editBox .actions { margin: 2px 0 0; }
+    .row.pick { grid-template-columns: 26px 50px 1fr auto; }
+    .row .tick { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); display: grid; place-items: center; font-size: 14px; font-weight: 800; color: transparent; }
+    .row.pick[aria-pressed="true"] { border-color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold); }
+    .row.pick[aria-pressed="true"] .tick { background: var(--gold); border-color: var(--gold); color: var(--gold-ink); }
+    .row.pick:disabled { opacity: .45; }
+    .tools button[aria-pressed="true"] { background: var(--gold); color: var(--gold-ink); border-color: var(--gold); }
+    #lotForm { display: grid; gap: 12px; }
+    #lotForm label { display: grid; gap: 5px; font-size: 14px; font-weight: 650; color: var(--muted); }
+    #lotForm .money input { width: 100%; min-height: 58px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: 700 26px var(--num); font-variant-numeric: tabular-nums; outline: none; }
+    #lotForm .money input:focus { border-color: var(--gold); }
+    #lotForm .lbl { margin: 0 0 -6px; font-size: 14px; font-weight: 650; color: var(--muted); }
+    #lotForm .fine { margin: 0; font-size: 13px; color: var(--muted); }
+    .lotList { display: grid; gap: 6px; }
+    .lotList div { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+    .lotList .nm { font-weight: 600; font-size: 14.5px; line-height: 1.3; }
+    .lotList .px { font: 700 17px var(--num); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+    .lotList small { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; }
+    .lotList .sum2 { border-style: dashed; }
     .empty { padding: 26px 16px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 16px; }
     .empty b { color: var(--ink); display: block; margin-bottom: 4px; }
 
@@ -351,6 +390,7 @@
           <div class="tools">
             <input type="search" id="q" placeholder="Search cards" aria-label="Search cards" autocomplete="off" enterkeyhint="search" />
             <button type="button" id="sortBtn" aria-label="Sort"></button>
+            <button type="button" id="pickBtn" aria-pressed="false">Select</button>
           </div>
           <div class="chips" id="chips" role="group" aria-label="Show cards that are"></div>
           <div class="list" id="cardList"></div>
@@ -418,6 +458,13 @@
     </div>
   </div>
 
+  <div class="dock" id="lotBar" hidden>
+    <div class="in">
+      <button type="button" class="addBtn" id="lotBtn">Sell as a lot</button>
+      <p class="fine" id="lotNote"></p>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <nav class="tabbar" aria-label="Scanner">
@@ -457,6 +504,18 @@
       </div>
       <p class="fine" id="sellFine"></p>
       <div class="actions"><button type="submit" class="btn gold" id="sellGo">Sell</button><button type="button" class="btn" id="sellCancel">Cancel</button></div>
+    </form>
+  </div></dialog>
+  <dialog class="sheet" id="lotSheet" aria-labelledby="lotTitle"><span class="grab" aria-hidden="true"></span><div class="body">
+    <h2 id="lotTitle">Sell as a lot</h2>
+    <form id="lotForm" autocomplete="off" novalidate>
+      <label class="money">The lot sold for $<input id="lotTotal" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" /></label>
+      <p class="lbl">Split it</p><div class="opts" id="lotSplit" role="radiogroup" aria-label="How the lot's price is split over its cards"></div>
+      <div class="lotList" id="lotList" aria-live="polite"></div>
+      <p class="lbl">Where</p><div class="opts" id="lotWhere" role="radiogroup" aria-label="Where it sold"></div>
+      <p class="lbl">Paid with</p><div class="opts" id="lotPay" role="radiogroup" aria-label="How it was paid"></div>
+      <p class="fine" id="lotFine"></p>
+      <div class="actions"><button type="submit" class="btn gold" id="lotGo">Sell</button><button type="button" class="btn" id="lotCancel">Cancel</button></div>
     </form>
   </div></dialog>
   <datalist id="gradeList"><option value="Raw"></option><option value="PSA 10"></option><option value="PSA 9"></option><option value="PSA 8"></option><option value="PSA 7"></option><option value="BGS 9.5"></option><option value="BGS 9"></option><option value="SGC 10"></option><option value="SGC 9.5"></option><option value="CGC 10"></option><option value="CGC 9.5"></option></datalist>

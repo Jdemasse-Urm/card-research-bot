@@ -334,3 +334,62 @@ test("3.26.2 a ＋ Add for a picture read before the app restarted: it goes back
   assert.deepEqual((await bot.call("POST", "/api/scan/reread", { names: ["phone-rr-0001-s.jpg"] })).body.back, []);
   await bot.stop();
 });
+
+test("3.27 the phone shows each card's inventory row (four prices) and changes it; a lot's cards carry the lot; a sold price fixed fixes its show sale", { timeout: 60000 }, async () => {
+  const bot = await startBot();
+  // the Cade lot (12/05): a slab sold from the phone for its share, with its sticker on the row
+  const rows = (await bot.call("POST", "/api/inventory/many", { items: [
+    { name: "2021 Panini Prizm Cade Cunningham #282 Silver Wave RC", grade: "PSA 10", qty: 1, cost: 0, costPending: true, value: 155, listPrice: 170, status: "in_stock" },
+    { name: "1993 Fleer Michael Jordan #224", grade: "PSA 9", qty: 1, cost: 45, value: 45.69, status: "in_stock" },
+  ] })).body.rows;
+  const [cade, jordan] = rows;
+  const sale = await bot.call("POST", "/api/show/sale", { items: [{ id: cade.id, qty: 1, price: 294.9 }], payment: "Other", soldOn: "Card show" });
+  assert.equal(sale.status, 200);
+  // the lot travels with each of its cards' sells
+  const lotSell = await bot.call("POST", "/api/scan/phone-add", { kind: "sell", pic: "phone-ed-0001-s.jpg", i: 0, price: 294.9, cards: [{ name: cade.name, grade: "PSA 10" }], data: { lot: { total: 850, n: 5, by: "sticker" } } });
+  assert.equal(lotSell.status, 200);
+  const la = (await bot.call("GET", "/api/scan/phone-adds")).body.find((a) => a.id === lotSell.body.id);
+  assert.deepEqual(la.lot, { total: 850, n: 5, by: "sticker" });
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${lotSell.body.id}/done`, { sku: cade.sku })).status, 200);
+  await bot.call("DELETE", "/api/scan", { keys: ["phone-ed-0002-s.jpg"], added: { "phone-ed-0002-s.jpg": [jordan.sku] } });
+
+  // the phone's status carries each card's row as it is now: name, grade, guide value, sticker, sold, paid (null = ✍)
+  const pics = async () => { const b = (await bot.call("GET", "/api/scan/phone-status?session=ed")).body; return b.pictures || b; };
+  let st = await pics();
+  assert.deepEqual(st["phone-ed-0001-s.jpg"].inv[cade.sku], { n: cade.name, g: "PSA 10", v: 155, l: 170, s: 294.9, c: null, st: "sold", pay: "Other" });
+  assert.deepEqual(st["phone-ed-0002-s.jpg"].inv[jordan.sku], { n: jordan.name, g: "PSA 9", v: 45.69, l: null, s: null, c: 45, st: "in_stock" });
+
+  // ✎ Edit from the phone: only what's sent changes; empty Paid = not known; a bad amount is left out
+  const e = await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: "phone-ed-0001-s.jpg", i: 0, sku: cade.sku, cards: [{ name: cade.name }], data: { set: { name: "2021 Panini Prizm Cade Cunningham #282 Factory Set RC", soldPrice: "294.89", listPrice: 175, cost: "", value: -3 } }, by: "Joseph" });
+  assert.equal(e.status, 200, e.text);
+  const ea = (await bot.call("GET", "/api/scan/phone-adds")).body.find((a) => a.id === e.body.id);
+  assert.deepEqual([ea.kind, ea.sku, ea.mine, ea.typed], ["edit", cade.sku, true, false]);
+  assert.deepEqual(ea.set, { name: "2021 Panini Prizm Cade Cunningham #282 Factory Set RC", listPrice: 175, cost: null, soldPrice: 294.89 });
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: "phone-ed-0001-s.jpg", sku: cade.sku, data: { set: { value: "abc" } } })).status, 400, "nothing to change");
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: "phone-ed-0001-s.jpg", data: { set: { listPrice: 5 } } })).status, 400, "which card?");
+  const rm = await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: "phone-ed-0002-s.jpg", i: 0, sku: jordan.sku, data: { set: { remove: true } } });
+  assert.deepEqual((await bot.call("GET", "/api/scan/phone-adds")).body.find((a) => a.id === rm.body.id).set, { remove: true });
+
+  // what Bulk scan does with it (phoneSellOrType): the card editor's save on the row; a sold price fixes its show sale
+  assert.equal((await bot.call("PATCH", `/api/inventory/${cade.id}`, { name: ea.set.name, listPrice: 175, cost: 0, costPending: true, soldPrice: 294.89 })).status, 200);
+  const show = (await bot.call("GET", "/api/show")).body;
+  assert.equal(show.today[0].items[0].price, 294.89);
+  assert.equal(show.today[0].total, 294.89);
+  assert.equal(show.totals.total, 294.89, "the day's total adds up");
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${e.body.id}/done`, { sku: cade.sku })).status, 200);
+  assert.equal((await bot.call("DELETE", `/api/inventory/${jordan.id}`)).status, 200);
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${rm.body.id}/done`, { sku: jordan.sku })).status, 200);
+  st = await pics();
+  const p1 = st["phone-ed-0001-s.jpg"];
+  assert.equal(p1.sold[0].price, 294.89, "the phone's sale follows");
+  assert.ok(p1.edited[0]);
+  assert.deepEqual(p1.inv[cade.sku], { n: "2021 Panini Prizm Cade Cunningham #282 Factory Set RC", g: "PSA 10", v: 155, l: 175, s: 294.89, c: null, st: "sold", pay: "Other" });
+  assert.deepEqual(st["phone-ed-0002-s.jpg"].inv[jordan.sku], { gone: 1 }, "taken out: in the trash");
+  assert.equal(st["phone-ed-0002-s.jpg"].removed[0].sku, jordan.sku);
+
+  // through the store: a card changed on the computer reaches the phone within a relay tick
+  await bot.call("PATCH", `/api/inventory/${cade.id}`, { cost: 120 });
+  const pub = await until(bot, () => S.statuses.map((s) => s.ed?.["phone-ed-0001-s.jpg"]).filter((x) => x?.inv?.[cade.sku]?.c === 120).pop(), 30000);
+  assert.equal(pub.inv[cade.sku].l, 175);
+  await bot.stop();
+});

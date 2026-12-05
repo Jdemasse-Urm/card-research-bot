@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.27.0 — change a card from the iPad, sell a lot for one price, and the day's real money
+
+12/05, Joseph at a card show: "I need to be able to edit the prices too", "I like the idea of it showing the price
+Gemini gives + our sticker price + what we sold it for + what we paid for it, we should also be able to remove edit or
+add from here", "select all the cards we sold and then type in how much we sold the batch for, the AI should do all the
+math", "it says we sold $526 … we should know how much we sold total", and "it keeps prompting me to retake the
+pictures when they come out clear".
+- **Four prices on every card in inventory.** A card's sheet on the phone shows **Guide · Sticker · Sold · Paid** as the
+  computer's inventory row has them now (Paid "—" = not known yet, ✍). The list shows the sticker 🏷 and "✍ paid?"
+  on a sold card with no cost.
+- **✎ Edit from the phone.** Name, grade, price-guide value, sticker, what it sold for, what you paid. Only what you
+  change goes to the computer, which saves it on that card's own row (the card editor's save). A Paid left empty means
+  "not known" (✍). A sold card's new price also fixes its show sale, so the day's total adds up. **Take out of
+  inventory** (two taps) sends a card that shouldn't be there to the trash on the computer; a sold card's sale is
+  undone on a computer. A change made on either computer shows on the phone within seconds.
+- **Sell as a lot.** Cards tab → **Select** → tick the cards sold together → **Sell as a lot** → type the total. It's
+  split by sticker price (when every card has one), else by value, else evenly — to the cent, the odd cents going to
+  the biggest remainders, so the shares add up to the total exactly. Each card goes out as its own sale with its share,
+  and each sale's note says which lot it was part of (e.g. one of 5 cards sold together for $850).
+- **The day's money at the top of Cards:** Sold (and how many), Paid, Profit (only cards with both a sale and a cost —
+  it says how many sold cards still need what you paid), and Not sold (what the rest are worth). Amounts with cents
+  show them, so a lot's shares visibly add up.
+- **Fewer retakes.** Glare on a slab or a corner in shadow no longer asks for a retake when every card in the picture
+  was read. A card read anyway with a photo note is ⚠ to look at, not "Retake". Only a card that couldn't be read asks
+  for a new picture.
+- Changing a card from the phone through the MJC store needs its 1.7.1 (any kind of phone ask now rides the store
+  with its own data, so the next new phone feature needs no store deploy). Until then the phone says so; on the home
+  Wi-Fi it works at once. Selling a lot needs 1.5.0, like Sell.
+- The day's data on the computer (12/05): the Cade lot ($850, split by sticker over CRB-0008, -0003, -0005, -0007,
+  -0006), #7–#10 sold ($25, $30, $25, $15), the Jordan's $45 paid, every sticker, and the three PSA "Factory Set" slabs
+  named as PSA labels them (they were read as Silver Wave; the guide has no Factory Set, so their guide value is the
+  Silver Wave's — noted on each).
+
 ## 3.26.2 — a picture read before an update still goes in; a card the computer numbered shows In inventory
 
 - **＋ Add after a restart.** Bulk scan keeps what it read only while the app is open. After an update or a crash, a ＋ Add from the phone for a picture read before it used to wait forever. Now that picture goes back in the inbox, is read again, and goes in. The computer says so ("1 picture to add from the phone read again"). Only a picture this computer finished that never went into inventory: never one being read, one already added, or one another computer read.

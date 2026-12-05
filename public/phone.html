@@ -240,6 +240,20 @@
     .cardLine .meta { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--muted); }
     .cardLine .why { grid-column: 1 / -1; font-size: 13.5px; color: var(--amber-text); }
     .copy { min-height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-size: 12.5px; font-weight: 650; }
+    /* 3.24, at a card show: the most to pay, want-list hits, copies in stock, where a price came from */
+    .pay { font-size: 13.5px; font-weight: 700; color: var(--mint-text); white-space: nowrap; }
+    .paySum { flex-basis: 100%; font-size: 15px; color: var(--mint-text); }
+    .paySum b { font-family: var(--num); font-variant-numeric: tabular-nums; }
+    .st.want { background: color-mix(in srgb, var(--gold) 32%, transparent); color: var(--gold-text); }
+    .own { font-weight: 650; color: var(--ink); white-space: nowrap; }
+    .row .val small { display: block; font: 650 12px/1.3 var(--num); color: var(--mint-text); white-space: nowrap; }
+    .row .val small.none { color: var(--muted); }
+    .cardLine .facts { grid-column: 1 / -1; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+    .cardLine .links { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+    .cardLine .links a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--raised); color: inherit; font-size: 14px; font-weight: 650; text-decoration: none; }
+    .buyRow { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; font-size: 14px; font-weight: 650; color: var(--muted); }
+    .buyRow .seg { flex: 1; max-width: 360px; }
+    .buyRow .seg button { min-height: 36px; padding: 0 6px; font-size: 14px; }
     textarea.share { width: 100%; min-height: 220px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); padding: 10px; font: 14px/1.4 var(--text); }
 
     @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
@@ -247,6 +261,18 @@
     @keyframes up { from { transform: translateY(40%); opacity: .4; } to { transform: none; opacity: 1; } }
     @keyframes spin { to { transform: rotate(1turn); } }
     @keyframes pulse { 50% { opacity: .35; } }
+    /* 3.24, an iPad: Scan and Cards side by side (phone.js puts .two on the body); the Cards tab goes */
+    @media (min-width: 960px) {
+      .app { max-width: 1180px; padding-left: 24px; padding-right: 24px; }
+      body.two main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+      body.two #tab-scan { position: sticky; top: 8px; }
+      #t-cards { display: none; }
+      .tabbar .in { max-width: 720px; grid-template-columns: repeat(3, 1fr); }
+      /* the ＋ Add bar sits under the Cards column only, so it never covers Upload */
+      body.two .dock { left: calc(50% + 14px); right: max(24px, calc(50% - 566px)); padding-left: 0; padding-right: 0; }
+      body.two .dock .in { max-width: none; }
+      .toast { bottom: auto; top: calc(var(--st) + 64px); }
+    }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
     @media (orientation: landscape) and (max-height: 520px) {
       #tab-scan { min-height: 0; }
@@ -282,6 +308,7 @@
       <section class="panel" id="tab-cards" role="tabpanel" aria-labelledby="t-cards" hidden>
         <h1 class="title">Cards</h1>
         <div class="sum" id="sum" aria-live="polite"></div>
+        <div class="buyRow"><span id="buyLbl">Pay up to</span><div class="seg" id="buySeg" role="radiogroup" aria-labelledby="buyLbl"></div></div>
         <div id="notesCards"></div>
         <div class="seg" id="viewSeg" role="tablist" aria-label="Show" style="margin-top:12px">
           <button type="button" role="tab" data-view="cards">Cards</button>

@@ -539,7 +539,7 @@ app.post("/api/scan/read", (req, res) => {
     // the phone sees each card it sent: name, value, and whether to look again
     for (const key of new Set(slots.map((x) => x.key))) {
       const mine = read.cards.filter((_, i) => slots[i].key === key);
-      setPhone(key, { stage: "read", readUsd: ((read.usage?.usd || 0) * mine.length) / Math.max(1, read.cards.length), cards: mine.map((c) => ({ name: c.name, grade: c.grade, value: c.value, position: c.position, problem: c.problem, have: c.have, check: c.checklist?.note || c.parallel_check || (c.readBy ? "Read by Google's backup reader (the main one is overloaded) — check the version on the computer" : "") || (c.confidence === "low" ? "The reader isn't sure — look at it on the computer" : "") || "" })) });
+      setPhone(key, { stage: "read", readUsd: ((read.usage?.usd || 0) * mine.length) / Math.max(1, read.cards.length), cards: mine.map((c) => ({ name: c.name, grade: c.grade, value: c.value, position: c.position, problem: c.problem, have: c.have, ...forShow(c), check: c.checklist?.note || c.parallel_check || (c.readBy ? "Read by Google's backup reader (the main one is overloaded) — check the version on the computer" : "") || (c.confidence === "low" ? "The reader isn't sure — look at it on the computer" : "") || "" })) });
       finishPhone(key);
       const back = slots.find((x) => x.key === key && x.backKey)?.backKey;
       if (back) setPhone(back, { stage: "read", backOf: phoneName(key) }), finishPhone(back);
@@ -639,6 +639,22 @@ function haveIt(c) {
   if (same) return { sku: same.sku, cert: true };
   const copies = c.url ? rows.filter((r) => r.priceUrl === c.url && String(r.grade || "").toLowerCase() === String(c.grade || "").toLowerCase()) : [];
   return copies.length ? { sku: copies.map((r) => r.sku).join(", "), cert: false } : null;
+}
+/**
+ * What a phone at a card show wants beside the value (3.24): the price page the value came from (to check the version
+ * by eye), whether the card is on the want list (and the most it's worth paying), and how many copies are in stock in
+ * any grade (so a show doesn't double up on a card).
+ */
+function forShow(c) {
+  const out = {};
+  if (c.url) Object.assign(out, { url: c.url, matched: store.clean.str(c.matched, 160) });
+  const want = (c.wanted || [])[0];
+  if (want) out.want = { max: want.maxPrice ?? null, n: c.wanted.length };
+  if (c.url) {
+    const owned = store.inventoryView().filter((r) => r.status !== "sold" && r.priceUrl === c.url).length;
+    if (owned) out.owned = owned;
+  }
+  return out;
 }
 app.get("/api/scan/phone-status", (req, res) => {
   // several sessions: pictures a phone carried into a new session keep their own session's name

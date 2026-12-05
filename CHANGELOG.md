@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.24.0 — at a card show: the iPad side by side, what to pay, want-list hits, and a computer that comes back by itself
+
+12/05, Joseph at a card show with the scanner on an iPad: "do a 10-10 on it and make sure my dad's console and my
+console are tied together as one shared management system". What the day showed: this PC restarted for Windows
+updates on 12/02, Card Research Bot never came back (start at sign-in was off), and a picture from the scanner (a
+PSA 10 Jared Goff) waited 3 days in the cloud folder. When it was read, it came back with no price: the price site
+listed the plain Prizm 7th, behind six coloured Prizms, and only the top 5 reached the matcher.
+- **Starts by itself at sign-in** (Windows and Mac), in the tray, so the phone's pictures are read after a restart.
+  Switched on once for every computer; anyone who turns it off in Settings keeps it off.
+- **The exact version gets the price.** Price-site results that match the search equally now rank the one with the
+  fewest extra words first (the plain [Prizm] before [Blue Prizm]). Each site's whole first page is ranked, not
+  just its top few, and 8 candidates reach the matcher instead of 5. Test on the real Goff results.
+- **iPad: Scan and Cards side by side.** On a wide screen (960 px and up, an iPad in landscape), Upload and the card just read stay
+  on the left, and the card list with ＋ Add on the right. The Cards tab goes away there because its list is always
+  on screen. The ＋ Add bar sits under the list only, so it never covers Upload.
+- **Pay up to.** On the Cards tab, pick Off, 50, 60, 70 or 80%. Every card shows the most to pay ("pay ≤ $98") and
+  the total shows it for the whole stack, with the % it came from.
+- **Want-list hits.** A card on the want list shows "★ Want list · up to $120" (the want list's own max), and has
+  its own filter.
+- **Copies you already have.** "You have 2" on a card already in stock in any grade, so a show doesn't double up.
+- **Where a price came from.** The card's sheet says which price page and grade the value came from, and links to
+  that page and to eBay's sold listings for the card.
+- **No price, said plainly.** An unpriced card says "No price" (not "—"), has its own filter, and its sheet points to
+  eBay's sold listings.
+- **When the computer is off, the scanner says for how long:** "No computer open · Joseph's PC was on 3 days ago".
+- iPad keyboard: U opens Upload, then C for Camera or P for Photos. On a wide screen the message pops up at the top,
+  not over Upload.
+
 ## 3.23.0 — Upload (Camera or Photos), whose phone, and straight to the computer through Tailscale
 
 11/15, the first cards through the phone from anywhere came from Joseph's dad, and Joseph took them for his own:

@@ -430,3 +430,19 @@ test("routes: feedback + accuracy, phone inbox, box opening, video, card facts i
     srv.stop();
   }
 });
+
+test("price sites: the exact parallel ranks first, so it reaches the matcher (12/05 Goff PSA 10 came back unpriced)", async () => {
+  const { rankResults } = await import("../lib/sources/pricecharting.js");
+  // the site's own order for "2016 Panini Select Jared Goff 63 Prizm" (12/05): the plain Prizm, the card in hand, 7th
+  const set = "2016 Panini Select (Football)";
+  const site = ["Blue Prizm", "Orange Prizm", "Pink Prizm", "Red Prizm", "Tie Dye Prizm", "Tri Color Prizm", "Prizm", "Black Prizm", "Gold Prizm", "Green Prizm"].map((p) => ({ name: `Jared Goff [${p}] #63`, set }));
+  const top5 = rankResults("2016 Panini Select Jared Goff 63 Prizm", site, 5).map((r) => r.name);
+  assert.equal(top5[0], "Jared Goff [Prizm] #63");
+  assert.equal(top5.length, 5);
+  // the base card for a base search, ahead of every parallel; the site's order kept among equals
+  const base = rankResults("2016 Panini Select Jared Goff 63", [...site, { name: "Jared Goff #63", set }], 3).map((r) => r.name);
+  assert.deepEqual(base, ["Jared Goff #63", "Jared Goff [Prizm] #63", "Jared Goff [Blue Prizm] #63"]);
+  // more words matched still beats fewer extra words
+  const more = rankResults("Jared Goff 63 Blue Prizm", site, 2).map((r) => r.name);
+  assert.equal(more[0], "Jared Goff [Blue Prizm] #63");
+});

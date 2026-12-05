@@ -48,7 +48,7 @@ const when = (t) => new Date(t).toLocaleString(undefined, new Date(t).toDateStri
 
 // ---------------------------------------------------------------- this phone's settings (kept on the phone)
 
-const PREF_KEY = { who: "phoneWho", sound: "phoneSound", awake: "phoneAwake", theme: "phoneTheme", tab: "phoneTab", view: "phoneView", filter: "phoneFilter", sort: "phoneSort" };
+const PREF_KEY = { who: "phoneWho", sound: "phoneSound", awake: "phoneAwake", theme: "phoneTheme", tab: "phoneTab", view: "phoneView", filter: "phoneFilter", sort: "phoneSort", buyPct: "phoneBuyPct" };
 const prefs = {
   // whose phone ("Joseph", "Dad"): asked once, sent with every picture and ＋ Add so the computers can tell (3.22)
   who: ls.get("phoneWho", ""),
@@ -59,6 +59,8 @@ const prefs = {
   view: ls.get("phoneView", "cards"),
   filter: ls.get("phoneFilter", "all"),
   sort: ls.get("phoneSort", "value"),
+  // 3.24, at a card show: the most to pay, as a share of what a card is worth (0 = off). Set on the Cards tab.
+  buyPct: ls.get("phoneBuyPct", 0),
 };
 const setPref = (k, v) => { prefs[k] = v; ls.set(PREF_KEY[k], v); };
 const TABS = ["scan", "cards", "history", "settings"];
@@ -567,6 +569,30 @@ function cardStatus(p, c) {
   return p.stage === "read" ? "ready" : "reading";
 }
 const STATUS_LABEL = { ready: "Ready to add", adding: "Adding…", added: "In inventory", check: "Check on a computer", retake: "Retake", have: "Already in stock", reading: "Reading", replaced: "Replaced" };
+
+// ---- at a card show (3.24): the most to pay, want-list hits, copies already in stock, where a price came from
+
+const BUY_STEPS = [0, 50, 60, 70, 80];
+/** The most to pay for a card worth v, at this phone's "Pay up to" share; null when it's off or there's no value */
+const payUp = (v) => (prefs.buyPct && v != null ? Math.floor(v * prefs.buyPct) / 100 : null);
+/** The little marks on a card row: on the want list (with its most to pay), copies in stock */
+function showMarks(c) {
+  const out = [];
+  if (c.want) out.push(`<span class="st want">★ Want list${c.want.max != null ? ` · up to ${usd(c.want.max)}` : ""}</span>`);
+  if (c.owned) out.push(`<span class="own">You have ${c.owned}</span>`);
+  return out.join("");
+}
+/** eBay's sold listings for this card (its name, and the grade when it's graded): to check a price by hand */
+const soldLink = (c) => `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(`${c.name}${c.grade && !/^raw$/i.test(c.grade) ? ` ${c.grade}` : ""}`.slice(0, 200))}&LH_Sold=1&LH_Complete=1`;
+/** Only the price sites' own pages are linked from the sheet */
+const priceLink = (u) => (/^https:\/\/www\.(sportscardspro|pricecharting)\.com\//.test(String(u || "")) ? String(u) : "");
+/** "3 days" — how long ago, in words, from seconds */
+function agoWords(s) {
+  if (s == null) return "";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
+  if (s < 2 * 86400) return plural(Math.round(s / 3600), "hour");
+  return plural(Math.round(s / 86400), "day");
+}
 const skuFor = (p, c) => (p.stage === "added" && trusted(c) ? (p.skus || []).join(", ") : "");
 const gradeChip = (g) => (g && !/^raw$/i.test(g) ? `<span class="grade">${esc(g)}</span>` : `<span>Raw</span>`);
 
@@ -643,11 +669,12 @@ function draw() {
   drawPill();
   drawTabs(m);
   const t = prefs.tab;
-  if (t === "scan") drawScan(m);
+  if (twoUp()) { drawScan(m); drawCards(m); }
+  else if (t === "scan") drawScan(m);
   else if (t === "cards") drawCards(m);
   else if (t === "history") drawHistory();
   else drawSettings(m);
-  if (t !== "cards") showDock(false);
+  if (t !== "cards" && !twoUp()) showDock(false);
 }
 
 /** The pill at the top: how pictures travel right now, in a few words */
@@ -661,7 +688,8 @@ function pillState() {
   if (waiting) return ["busy", `Sending ${plural(waiting, "picture")}`];
   if (!polled) return ["", "Connecting…"];
   const reading = computerAge != null && computerAge < (CLOUD ? 60 : 20);
-  if (CLOUD) return reading ? ["good", `${computerName || "Your computer"} is reading`] : ["warn", "No computer open · pictures wait safely"];
+  // 3.24: how long since a computer last read (12/02–12/05 one picture waited 3 days while this said only "no computer")
+  if (CLOUD) return reading ? ["good", `${computerName || "Your computer"} is reading`] : ["warn", computerAge > 600 ? `No computer open · ${computerName || "last one"} was on ${agoWords(computerAge)} ago` : "No computer open · pictures wait safely"];
   return reading ? ["good", "The computer is reading"] : ["warn", "The computer isn't picking up"];
 }
 function drawPill() {
@@ -704,7 +732,7 @@ function notesHTML() {
   if (linkGone) notes.push(["bad", "This scanner link was replaced on the computer. Scan the new code there (Inventory → Bulk scan → 📱 Phone) and add it to your Home Screen again. Pictures taken here wait on this phone."]);
   else if (polled && live.some((p) => p.stage === "sent" && Date.now() - p.at > 20000) && (computerAge == null || computerAge > 20)) {
     notes.push(["warn", CLOUD
-      ? "No computer is picking pictures up right now. They wait safely in your private cloud folder (never on the website) and go into Card Research Bot as soon as it's open on one of your computers."
+      ? `No computer is picking pictures up right now${computerAge > 600 ? ` — ${computerName || "the last one"} was on ${agoWords(computerAge)} ago` : ""}. They wait safely in your private cloud folder (never on the website) and go into Card Research Bot as soon as it's open on one of your computers.`
       : "The computer isn't picking pictures up — is Card Research Bot open on it? They wait there until it is."]);
   }
   for (const p of live) {
@@ -745,7 +773,8 @@ function drawScan(m) {
       const st = cardStatus(p, best);
       title = best.name;
       value = best.value;
-      line = `<span class="val num">${usd(best.value)}</span>${gradeChip(best.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${cards.length > 1 ? `<span class="muted">+${cards.length - 1} more</span>` : ""}`;
+      const pay = payUp(best.value);
+      line = `<span class="val num">${best.value == null ? "No price" : usd(best.value)}</span>${gradeChip(best.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${pay != null ? `<span class="pay">pay up to ${usd(pay)}</span>` : ""}${showMarks(best)}${cards.length > 1 ? `<span class="muted">+${cards.length - 1} more</span>` : ""}`;
       cls = "";
       const key = `${p.name}:${p.stage}`;
       if (key !== justKey && ["read", "added"].includes(p.stage)) { fresh = justKey !== null; justKey = key; }
@@ -793,26 +822,34 @@ function countUp(el, to) {
 
 // ---- Cards
 
-const FILTERS = [["all", "All"], ["ready", "Ready to add"], ["check", "To check"], ["added", "In inventory"]];
-const inFilter = (r, f) => f === "all" || (f === "ready" && r.st === "ready") || (f === "added" && r.st === "added") || (f === "check" && ["check", "retake", "have"].includes(r.st));
+const FILTERS = [["all", "All"], ["ready", "Ready to add"], ["check", "To check"], ["added", "In inventory"], ["want", "Want list"], ["noprice", "No price"]];
+const priceless = (r) => r.c.value == null && !["retake", "replaced"].includes(r.st);
+const inFilter = (r, f) => f === "all" || (f === "ready" && r.st === "ready") || (f === "added" && r.st === "added") || (f === "check" && ["check", "retake", "have"].includes(r.st)) || (f === "want" && Boolean(r.c.want)) || (f === "noprice" && priceless(r));
 function drawCards(m) {
+  const pay = payUp(m.value);
   setHTML($("#sum"), m.rows.length
-    ? `<span class="big">${m.priced ? usd(m.value) : "Not priced yet"}</span><span class="sub">${plural(m.rows.length, "card")}${m.counts.added ? `, ${m.counts.added} in inventory` : ""}${m.counts.check ? `, ${m.counts.check} to check` : ""}</span>`
+    ? `<span class="big">${m.priced ? usd(m.value) : "Not priced yet"}</span><span class="sub">${plural(m.rows.length, "card")}${m.counts.added ? `, ${m.counts.added} in inventory` : ""}${m.counts.check ? `, ${m.counts.check} to check` : ""}</span>${pay != null && m.priced ? `<span class="paySum">Pay up to <b>${usd(pay)}</b> for all of them (${prefs.buyPct}% of what they're worth)</span>` : ""}`
     : `<span class="sub">Nothing read yet this session.</span>`);
+  setHTML($("#buySeg"), BUY_STEPS.map((p) => `<button type="button" role="radio" data-buy="${p}" aria-checked="${prefs.buyPct === p}">${p ? `${p}%` : "Off"}</button>`).join(""));
   setHTML($("#notesCards"), notesHTML());
   for (const b of $$("#viewSeg [data-view]")) b.setAttribute("aria-selected", String(b.dataset.view === prefs.view));
   $("#cardsView").hidden = prefs.view !== "cards";
   $("#picGrid").hidden = prefs.view !== "pictures";
   if (prefs.view === "cards") {
-    const counts = { all: m.counts.all, ready: m.counts.ready, check: m.counts.check, added: m.counts.added };
-    setHTML($("#chips"), FILTERS.map(([f, label]) => `<button type="button" data-f="${f}" aria-pressed="${prefs.filter === f}">${label}<span class="n">${counts[f]}</span></button>`).join(""));
+    const counts = { all: m.counts.all, ready: m.counts.ready, check: m.counts.check, added: m.counts.added, want: m.rows.filter((r) => r.c.want).length, noprice: m.rows.filter(priceless).length };
+    // Want list and No price show up only when there's something in them (and while chosen)
+    setHTML($("#chips"), FILTERS.filter(([f]) => !["want", "noprice"].includes(f) || counts[f] || prefs.filter === f).map(([f, label]) => `<button type="button" data-f="${f}" aria-pressed="${prefs.filter === f}">${label}<span class="n">${counts[f]}</span></button>`).join(""));
     $("#sortBtn").textContent = prefs.sort === "value" ? "By value" : "Newest";
     const q = $("#q").value.trim().toLowerCase();
     const rows = m.rows.filter((r) => inFilter(r, prefs.filter) && (!q || String(r.c.name).toLowerCase().includes(q)));
     rows.sort(prefs.sort === "value" ? (a, b) => (b.c.value || 0) - (a.c.value || 0) : (a, b) => b.p.at - a.p.at || a.i - b.i);
     const label = FILTERS.find(([f]) => f === prefs.filter)?.[1].toLowerCase();
     setHTML($("#cardList"), rows.length
-      ? rows.map((r) => `<button type="button" class="row" data-name="${esc(r.p.name)}"><img alt="" src="${thumbOf(r.p)}" loading="lazy"><span><span class="nm">${esc(r.c.name)}</span><span class="meta">${gradeChip(r.c.grade)}<span class="st ${r.st}">${STATUS_LABEL[r.st]}</span><span>#${r.p.n}${skuFor(r.p, r.c) ? ` · ${esc(skuFor(r.p, r.c))}` : ""}</span></span></span><span class="val">${usd(r.c.value)}</span></button>`).join("")
+      ? rows.map((r) => {
+        const pay = payUp(r.c.value);
+        const val = r.c.value != null ? `${usd(r.c.value)}${pay != null ? `<small>pay ≤ ${usd(pay)}</small>` : ""}` : priceless(r) ? `<small class="none">No price</small>` : "—";
+        return `<button type="button" class="row" data-name="${esc(r.p.name)}"><img alt="" src="${thumbOf(r.p)}" loading="lazy"><span><span class="nm">${esc(r.c.name)}</span><span class="meta">${gradeChip(r.c.grade)}<span class="st ${r.st}">${STATUS_LABEL[r.st]}</span>${showMarks(r.c)}<span>#${r.p.n}${skuFor(r.p, r.c) ? ` · ${esc(skuFor(r.p, r.c))}` : ""}</span></span></span><span class="val">${val}</span></button>`;
+      }).join("")
       : !m.rows.length
         ? `<div class="empty"><b>No cards yet</b>Take a picture on the Scan tab. Each card shows up here with its value.</div>`
         : `<div class="empty"><b>Nothing here</b>${q ? `No card matches “${esc(q)}”.` : `No cards ${label} right now.`}</div>`);
@@ -968,7 +1005,17 @@ function openDetail(p) {
   const cards = (p.cards || []).map((c, i) => {
     const st = cardStatus(p, c);
     const why = c.have ? (c.have.cert ? `Already in inventory as ${c.have.sku} — the same slab (same PSA cert). It won't be added again.` : `You already have this card in this grade: ${c.have.sku}.`) : c.check ? `⚠ ${c.check}` : c.problem ? `${PROBLEM[c.problem] || c.problem} — retake it` : "";
-    return `<div class="cardLine"><span class="nm">${esc(c.name)}</span><span class="val">${usd(c.value)}</span><span class="meta">${gradeChip(c.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${c.position ? `<span>${esc(c.position)}</span>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}</div>`;
+    // where the value came from, and the way to check it by hand (3.24): the price page it was read off, eBay sold
+    const page = priceLink(c.url), pay = payUp(c.value);
+    const facts = [
+      c.value == null && p.stage !== "reading" && !c.problem ? "No price found for this exact card — check eBay's sold listings." : "",
+      c.value != null && c.matched ? `Value from the ${esc(c.grade || "raw")} sales of ${esc(c.matched)}.` : "",
+      pay != null ? `Pay up to ${usd(pay)} (${prefs.buyPct}% of ${usd(c.value)}).` : "",
+      c.want ? `★ On your want list${c.want.max != null ? ` — up to ${usd(c.want.max)}` : ""}${c.want.n > 1 ? ` (${c.want.n} entries)` : ""}.` : "",
+      c.owned ? `You have ${plural(c.owned, "copy")} of this card in stock (any grade).`.replace("copys", "copies") : "",
+    ].filter(Boolean);
+    const links = `<span class="links">${page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">Price page</a>` : ""}<a href="${esc(soldLink(c))}" target="_blank" rel="noopener noreferrer">eBay sold</a></span>`;
+    return `<div class="cardLine"><span class="nm">${esc(c.name)}</span><span class="val">${c.value == null ? "No price" : usd(c.value)}</span><span class="meta">${gradeChip(c.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${c.position ? `<span>${esc(c.position)}</span>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${c.name && st !== "replaced" ? links : ""}</div>`;
   });
   const retakes = (p.problems || []).map((x) => `<li>${esc(x.position || "The card")}: ${esc(PROBLEM[x.problem] || x.problem)}</li>`);
   const n = (p.cards || []).filter(trusted).length;
@@ -1040,11 +1087,17 @@ async function keepAwake() {
 
 // ---------------------------------------------------------------- tabs and wiring
 
+// 3.24, an iPad at a card show: a wide screen shows Scan and Cards side by side (the Cards tab goes; its list is there)
+const WIDE = matchMedia("(min-width: 960px)");
+const twoUp = () => document.body.classList.contains("two");
 function setTab(t) {
   if (!TABS.includes(t)) t = "scan";
+  const two = WIDE.matches && (t === "scan" || t === "cards");
+  if (two) t = "scan";
   const changed = t !== prefs.tab;
   setPref("tab", t);
-  for (const x of TABS) $(`#tab-${x}`).hidden = x !== t;
+  document.body.classList.toggle("two", two);
+  for (const x of TABS) $(`#tab-${x}`).hidden = !(x === t || (two && x === "cards"));
   if (changed) window.scrollTo(0, 0);
   draw();
   keepAwake();
@@ -1063,6 +1116,16 @@ $("#shoot").onclick = () => { if (!busy) $("#uploadSheet").showModal(); };
 $("#upCam").onclick = () => { $("#uploadSheet").close(); $("#cam").click(); };
 $("#upPhotos").onclick = () => { $("#uploadSheet").close(); $("#pick").click(); };
 $("#upCancel").onclick = () => $("#uploadSheet").close();
+// an iPad turned (or a window resized) between one column and two
+WIDE.addEventListener?.("change", () => setTab(prefs.tab));
+// an iPad keyboard: U = Upload, then C = Camera or P = Photos (never while typing in a box)
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || "")) return;
+  const k = e.key.toLowerCase(), sheet = $("#uploadSheet").open;
+  if (k === "u" && !sheet && !$$("dialog[open]").length) { e.preventDefault(); $("#shoot").click(); }
+  else if (sheet && k === "c") { e.preventDefault(); $("#upCam").click(); }
+  else if (sheet && k === "p") { e.preventDefault(); $("#upPhotos").click(); }
+});
 $("#cam").onchange = (e) => takeAll(e.target);
 $("#pick").onchange = (e) => { setTab("scan"); takeAll(e.target); };
 $("#undoBtn").onclick = undoLast;
@@ -1072,6 +1135,14 @@ $("#themeSeg").onclick = (e) => { const b = e.target.closest("[data-theme]"); if
 matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", applyTheme);
 $("#viewSeg").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) { setPref("view", b.dataset.view); draw(); } };
 $("#chips").onclick = (e) => { const b = e.target.closest("[data-f]"); if (b) { setPref("filter", b.dataset.f); draw(); } };
+$("#buySeg").onclick = (e) => {
+  const b = e.target.closest("[data-buy]");
+  if (!b) return;
+  setPref("buyPct", +b.dataset.buy);
+  draw();
+  refreshSheet();
+  say(prefs.buyPct ? `Each card shows the most to pay: ${prefs.buyPct}% of what it's worth.` : "Pay up to is off.", "good");
+};
 $("#sortBtn").onclick = () => { setPref("sort", prefs.sort === "value" ? "new" : "value"); draw(); };
 $("#q").oninput = () => draw();
 $("#pill").onclick = () => setTab("settings");

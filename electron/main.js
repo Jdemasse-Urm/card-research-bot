@@ -33,6 +33,14 @@ try {
   const saved = JSON.parse(fs.readFileSync(PREFS_PATH, "utf8"));
   prefs = { ...prefs, ...saved, notify: { ...prefs.notify, ...(saved.notify || {}) } }; // a new kind of notification starts on
 } catch {}
+// 3.24: starting at sign-in is ON unless someone switched it off. 12/02 this PC restarted for an update, the bot never
+// came back, and a picture from the phone scanner waited 3 days in the cloud for a computer to read it. Applied once
+// (loginDefault), so a computer where someone turns it off in Settings stays off. Started at sign-in it opens to the
+// tray, not a window: --at-login (Windows), wasOpenedAtLogin (Mac).
+const AT_LOGIN = process.argv.includes("--at-login");
+const applyLogin = () => {
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: prefs.openAtLogin, openAsHidden: true, args: ["--at-login"] });
+};
 const savePrefs = () => {
   try {
     fs.writeFileSync(PREFS_PATH, JSON.stringify(prefs, null, 2));
@@ -66,7 +74,8 @@ function createWindow() {
   });
   win.once("ready-to-show", () => {
     if (b.maximized) win.maximize();
-    win.show();
+    const quiet = tray && (AT_LOGIN || (isMac && app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin));
+    if (!quiet) win.show(); // at sign-in: reading in the tray (the phone's pictures, alerts); the icon opens it
     if (prefs.zoom) win.webContents.setZoomLevel(prefs.zoom);
   });
 
@@ -172,7 +181,7 @@ ipcMain.handle("prefs:set", (_e, patch) => {
     if ("autoUpdate" in patch) prefs.autoUpdate = Boolean(patch.autoUpdate);
     if ("openAtLogin" in patch) {
       prefs.openAtLogin = Boolean(patch.openAtLogin);
-      if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: prefs.openAtLogin, openAsHidden: true });
+      applyLogin();
     }
     if (patch.notify && typeof patch.notify === "object") for (const k of Object.keys(prefs.notify)) if (k in patch.notify) prefs.notify[k] = Boolean(patch.notify[k]);
     savePrefs();
@@ -340,6 +349,13 @@ async function boot() {
     }
     return;
   }
+
+  if (app.isPackaged && !prefs.loginDefault) {
+    prefs.loginDefault = true;
+    prefs.openAtLogin = true;
+    savePrefs();
+  }
+  applyLogin(); // every start: the entry points at this copy of the app (a Mac update can move it)
 
   buildMenu();
   createTray();

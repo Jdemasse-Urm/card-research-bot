@@ -1256,6 +1256,161 @@ $(".tabbar [role=tablist]").addEventListener("keydown", (e) => {
 // Upload (3.23, Dad 11/15: "it should just be 'upload' and then it should have us select either camera or photos")
 $("#shoot").onclick = () => { if (!busy) $("#uploadSheet").showModal(); };
 $("#upCam").onclick = () => { $("#uploadSheet").close(); $("#cam").click(); };
+$("#upLive").onclick = () => openLive();
+
+// ---- Live scan (3.28, Joseph at a show: "instead of me just taking a blurry picture I should hold it over the card and
+// have it scan all the data, we should be able to take a manual photo as well or upload a photo"). The camera runs full
+// screen; about seven times a second it looks: how much the view moved (a small copy), whether a card is in the middle
+// (the middle stands out from the mat around it), and how sharp the middle is at close to full detail — the focus that
+// decides whether a card number can be read. Held still, a card in view, and as sharp as it has been since it stopped
+// moving (the focus has settled), the full camera frame is taken and goes out exactly like a picture from Camera; then
+// it waits for the card to be swapped. The round button takes one at once. Calibrated on 12/05's real pictures: a card
+// in the middle is ≥25 brightness levels off the mat or ≥2× as detailed (every picture), the bare mat neither; a mild
+// blur halves the sharpness, which is why the peak — not a fixed number — decides.
+const LIVE = { w: 192, every: 150, move: 5, swap: 12, steadyMs: 650, settle: 0.9 };
+const live = { stream: null, timer: null, prev: null, still: 0, hist: [], armed: true, n: 0, busy: false, small: null, mid: null };
+const liveSay = (t) => { $("#liveSay").textContent = t; };
+async function openLive() {
+  $("#uploadSheet").close();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    say("This browser can't show the camera live — Camera takes the picture instead.", "warn");
+    return $("#cam").click();
+  }
+  try {
+    live.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+  } catch (err) {
+    return say(`The camera didn't open${err?.name === "NotAllowedError" ? " — allow the camera for this page (Settings → Safari → Camera, or aA → Website Settings)" : `: ${err?.message || err}`}. Camera still works.`, "bad");
+  }
+  Object.assign(live, { prev: null, still: 0, hist: [], armed: true, n: 0, busy: false });
+  const v = $("#liveVideo");
+  v.srcObject = live.stream;
+  $("#liveCount").textContent = "0 cards";
+  $("#liveBar").style.width = "0";
+  $("#liveSheet").showModal();
+  await v.play().catch(() => {});
+  liveSay("Hold the card flat under the camera, filling the frame.");
+  clearInterval(live.timer);
+  live.timer = setInterval(liveTick, LIVE.every);
+  keepAwake();
+}
+function closeLive() {
+  clearInterval(live.timer);
+  live.timer = null;
+  for (const t of live.stream?.getTracks() || []) t.stop();
+  live.stream = null;
+  $("#liveVideo").srcObject = null;
+  if ($("#liveSheet").open) $("#liveSheet").close();
+  if (live.n) say(`Live scan: ${plural(live.n, "card")} sent.`, "good");
+  draw();
+}
+/** Laplacian energy (sharpness) and mean brightness of a gray image's region */
+function liveRegion(g, w, h, x0, x1, y0, y1) {
+  let m = 0, e = 0, n = 0;
+  for (let y = Math.max(1, y0); y < Math.min(h - 1, y1); y++) for (let x = Math.max(1, x0); x < Math.min(w - 1, x1); x++) {
+    const j = y * w + x, lap = 4 * g[j] - g[j - 1] - g[j + 1] - g[j - w] - g[j + w];
+    m += g[j];
+    e += lap * lap;
+    n++;
+  }
+  return [n ? m / n : 0, n ? e / n : 0];
+}
+const liveGray = (canvas, v, crop, w, h) => {
+  if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
+  const x = canvas.getContext("2d", { willReadFrequently: true });
+  if (crop) x.drawImage(v, ...crop, 0, 0, w, h);
+  else x.drawImage(v, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) g[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  return g;
+};
+/** One look at the camera: how much it moved, whether a card is in the middle, how sharp the middle is */
+function liveMeasure(v) {
+  const W = v.videoWidth, H = v.videoHeight, w = LIVE.w, h = Math.max(8, Math.round((w * H) / W));
+  const g = liveGray((live.small ||= document.createElement("canvas")), v, null, w, h);
+  let moved = 99;
+  if (live.prev?.length === g.length) {
+    moved = 0;
+    for (let j = 0; j < g.length; j += 3) moved += Math.abs(g[j] - live.prev[j]);
+    moved /= g.length / 3;
+  }
+  live.prev = g;
+  const [cm, ce] = liveRegion(g, w, h, Math.round(w * 0.35), Math.round(w * 0.65), Math.round(h * 0.35), Math.round(h * 0.65));
+  const [lm, le] = liveRegion(g, w, h, 0, Math.round(w * 0.12), Math.round(h * 0.2), Math.round(h * 0.8));
+  const [rm, re] = liveRegion(g, w, h, Math.round(w * 0.88), w, Math.round(h * 0.2), Math.round(h * 0.8));
+  const card = Math.abs(cm - (lm + rm) / 2) >= 25 || ce >= 2 * Math.max(1, (le + re) / 2);
+  // the middle 30% at a third of full size: fine focus shows here
+  const cw = Math.round(W * 0.3), ch = Math.round(H * 0.3), mw = Math.max(16, Math.round(cw / 3)), mh = Math.max(16, Math.round(ch / 3));
+  const mg = liveGray((live.mid ||= document.createElement("canvas")), v, [Math.round((W - cw) / 2), Math.round((H - ch) / 2), cw, ch], mw, mh);
+  const B = 16, bw = Math.ceil(mw / B), bh = Math.ceil(mh / B), sum = new Float64Array(bw * bh), cnt = new Uint16Array(bw * bh);
+  for (let y = 1; y < mh - 1; y++) for (let x = 1; x < mw - 1; x++) {
+    const j = y * mw + x, lap = 4 * mg[j] - mg[j - 1] - mg[j + 1] - mg[j - mw] - mg[j + mw], k = Math.floor(y / B) * bw + Math.floor(x / B);
+    sum[k] += lap * lap;
+    cnt[k]++;
+  }
+  const per = [...sum].map((s, k) => (cnt[k] ? s / cnt[k] : 0)).sort((a, b) => b - a);
+  const top = per.slice(0, Math.max(1, Math.round(per.length / 10)));
+  return { moved, card, sharp: top.reduce((a, b) => a + b, 0) / top.length };
+}
+function liveTick() {
+  const v = $("#liveVideo");
+  if (!$("#liveSheet").open) return closeLive();
+  if (!v.videoWidth || live.busy) return;
+  const { moved, card, sharp } = liveMeasure(v), now = Date.now();
+  // a card swapped (a big change) arms it again after a picture
+  if (!live.armed && moved > LIVE.swap) { live.armed = true; liveSay("Next card — hold it still."); }
+  if (moved > LIVE.move) {
+    live.still = 0;
+    live.hist = [];
+    $("#liveSheet").classList.remove("ok");
+    $("#liveBar").style.width = "0";
+    if (live.armed) liveSay("Hold it still…");
+    return;
+  }
+  live.still ||= now;
+  live.hist = [...live.hist.slice(-9), sharp];
+  const held = now - live.still;
+  $("#liveBar").style.width = `${Math.min(100, (held / LIVE.steadyMs) * 100) * (card ? 1 : 0.3)}%`;
+  $("#liveSheet").classList.toggle("ok", card && live.armed);
+  if (!live.armed) return;
+  if (!card) {
+    if (held > 1500) liveSay("No card in the middle — put one under the camera (the button takes it anyway).");
+    return;
+  }
+  // focus has settled: still long enough, and this look is about as sharp as the sharpest since it stopped moving
+  if (held >= LIVE.steadyMs && live.hist.length >= 4 && sharp >= Math.max(...live.hist) * LIVE.settle) return liveShot();
+  liveSay("Hold it still — focusing…");
+}
+/** The full camera frame, out like any picture (its own number, its thumbnail, the send queue) */
+async function liveShot() {
+  const v = $("#liveVideo");
+  if (!v.videoWidth || live.busy) return;
+  live.busy = true;
+  try {
+    const c = document.createElement("canvas");
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    c.getContext("2d").drawImage(v, 0, 0);
+    const blob = await jpegBlob(c, 0.92);
+    if (!blob) throw new Error("no picture");
+    live.armed = false;
+    live.n++;
+    live.hist = [];
+    $("#liveSheet").classList.add("flash");
+    setTimeout(() => $("#liveSheet").classList.remove("flash"), 160);
+    if (prefs.sound) beep(1046);
+    $("#liveCount").textContent = plural(live.n, "card");
+    liveSay(`✓ Card ${live.n} taken — swap in the next one.`);
+    await take(new File([blob], `live-${Date.now()}.jpg`, { type: "image/jpeg" }));
+  } catch {
+    liveSay("That one didn't take — try the button.");
+  } finally {
+    live.busy = false;
+  }
+}
+$("#liveShoot").onclick = () => { live.armed = true; liveShot(); };
+$("#liveDone").onclick = closeLive;
+$("#liveSheet").addEventListener("close", () => { if (live.stream) closeLive(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && live.stream) closeLive(); });
 $("#upPhotos").onclick = () => { $("#uploadSheet").close(); $("#pick").click(); };
 $("#upCancel").onclick = () => $("#uploadSheet").close();
 $("#upType").onclick = () => { $("#uploadSheet").close(); openType(); };

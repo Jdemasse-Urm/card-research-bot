@@ -182,6 +182,23 @@
     .paidLine input, .sheetPaid input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: 650 17px var(--num); }
     .paidLine .copy { min-height: 44px; padding: 0 16px; font-size: 14px; border-color: var(--gold); color: var(--gold-text); }
     .sheetPaid { width: 100%; font-size: 14px; font-weight: 650; color: var(--muted); }
+    /* 3.28: Live scan — the camera full screen; the picture is taken when the card is still and sharp */
+    dialog.live { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #000; color: #fff; }
+    dialog.live::backdrop { background: #000; }
+    dialog.live video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .liveFrame { position: absolute; left: 50%; top: 46%; width: min(72vw, 52dvh); aspect-ratio: 5 / 7; transform: translate(-50%, -50%); border: 3px solid rgba(255,255,255,.9); border-radius: 18px; box-shadow: 0 0 0 200vmax rgba(0,0,0,.32); transition: border-color .15s; }
+    dialog.live.ok .liveFrame { border-color: var(--mint); }
+    dialog.live.flash::after { content: ""; position: absolute; inset: 0; background: #fff; opacity: .7; }
+    .liveTop, .liveBottom { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: 14px 18px; }
+    .liveTop { top: 0; padding-top: max(14px, env(safe-area-inset-top)); justify-content: space-between; }
+    .liveTop b { font: 750 18px var(--num); font-variant-numeric: tabular-nums; background: rgba(0,0,0,.5); padding: 8px 14px; border-radius: 999px; }
+    .liveTop .btn { flex: none; background: rgba(0,0,0,.55); color: #fff; border-color: rgba(255,255,255,.35); }
+    .liveBottom { bottom: 0; padding-bottom: max(18px, env(safe-area-inset-bottom)); flex-direction: column; background: linear-gradient(transparent, rgba(0,0,0,.6)); }
+    .liveBottom p { margin: 0; font-size: 17px; font-weight: 650; text-align: center; text-shadow: 0 1px 3px rgba(0,0,0,.8); min-height: 1.4em; }
+    .liveMeter { width: min(320px, 70vw); height: 6px; border-radius: 3px; background: rgba(255,255,255,.25); overflow: hidden; }
+    .liveMeter span { display: block; height: 100%; width: 0; background: var(--mint); transition: width .15s; }
+    .liveShoot { width: 76px; height: 76px; border-radius: 50%; border: 5px solid #fff; background: rgba(255,255,255,.25); }
+    .liveShoot:active { background: #fff; }
     /* 3.27: the day's money at the top of Cards, four prices on a card, its editor, and picking cards for a lot */
     .tally { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; width: 100%; margin: 0 0 4px; }
     .tally .t { padding: 10px 10px 8px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); min-width: 0; }
@@ -480,6 +497,7 @@
     <h2 id="uploadTitle">Upload</h2>
     <div class="pickTwo">
       <button type="button" class="pickBig" id="upCam"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3l1.8-2.5h6.4L17 8.5h3V19H4z" /><circle cx="12" cy="13.2" r="3.4" /></svg><span>Camera<small>Take a picture now</small></span></button>
+      <button type="button" class="pickBig" id="upLive"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="2" /><path d="M3 8V5a2 2 0 0 1 2-2h1M21 8V5a2 2 0 0 0-2-2h-1M3 16v3a2 2 0 0 0 2 2h1M21 16v3a2 2 0 0 1-2 2h-1" /></svg><span>Live scan<small>Hold it over each card — it takes the picture when the card is still and sharp</small></span></button>
       <button type="button" class="pickBig" id="upPhotos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M5 17l4.5-4.5 3 3 2.5-2.5L19 17" /></svg><span>Photos<small>Pick from your library — as many as you like</small></span></button>
       <button type="button" class="pickBig" id="upType"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></svg><span>Type a card<small>No picture — sell it or add it by name</small></span></button>
     </div>
@@ -506,6 +524,12 @@
       <div class="actions"><button type="submit" class="btn gold" id="sellGo">Sell</button><button type="button" class="btn" id="sellCancel">Cancel</button></div>
     </form>
   </div></dialog>
+  <dialog class="live" id="liveSheet" aria-label="Live scan">
+    <video id="liveVideo" playsinline muted autoplay></video>
+    <div class="liveFrame" aria-hidden="true"></div>
+    <div class="liveTop"><b id="liveCount">0 cards</b><button type="button" class="btn" id="liveDone">Done</button></div>
+    <div class="liveBottom"><p id="liveSay" aria-live="polite"></p><div class="liveMeter" aria-hidden="true"><span id="liveBar"></span></div><button type="button" class="liveShoot" id="liveShoot" aria-label="Take the picture now"></button></div>
+  </dialog>
   <dialog class="sheet" id="lotSheet" aria-labelledby="lotTitle"><span class="grab" aria-hidden="true"></span><div class="body">
     <h2 id="lotTitle">Sell as a lot</h2>
     <form id="lotForm" autocomplete="off" novalidate>

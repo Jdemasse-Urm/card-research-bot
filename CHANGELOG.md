@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.28.0 — Live scan: hold it over the card, it takes the picture when it's sharp
+
+12/05, Joseph at a card show: "instead of me just taking a blurry picture I should hold it over the card and have it
+scan all the data, we should be able to take a manual photo as well or upload a photo".
+- **Upload → Live scan.** The camera opens full screen with a card-shaped frame. Put a card under it and hold still:
+  when the card is in the middle, the view has stopped moving and the focus has settled (the middle is as sharp as it
+  has been since it stopped), the full camera frame is taken, with a flash and a beep, and goes out exactly like a
+  picture from Camera. Swap in the next card and it takes that one. Nothing is taken of the bare mat, and the same card
+  is never taken twice. The round button takes one at once; **Done** turns the camera off.
+- Sharpness is measured on the middle of the view at close to full detail, where a blurry card number shows. Whether
+  a card is there: the middle stands out from the mat around it. Both were calibrated on 12/05's real pictures.
+- **Camera** (one picture) and **Photos** (from the library) are still there.
+- Needs the camera allowed for the page (Safari asks the first time).
+
 ## 3.27.0 — change a card from the iPad, sell a lot for one price, and the day's real money
 
 12/05, Joseph at a card show: "I need to be able to edit the prices too", "I like the idea of it showing the price

@@ -57,8 +57,9 @@ const STORE = `http://127.0.0.1:${stub.address().port}`;
 
 const kids = [];
 after(() => (kids.forEach((k) => k.kill()), stub.close()));
-async function startBot() {
+async function startBot(seed) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tcrb-anywhere-"));
+  seed?.(home);
   const port = 45000 + Math.floor(Math.random() * 2000);
   const child = spawn(process.execPath, ["server.js"], { cwd: root, env: { ...process.env, CARD_BOT_HOME: home, PORT: String(port), NO_BROWSER: "1", GEMINI_API_KEY: "", PSA_API_TOKEN: "", SHARE_ON_NETWORK: "0", MJC_API_URL: STORE, MJC_SYNC_TOKEN: TOKEN }, stdio: ["ignore", "pipe", "pipe"] });
   kids.push(child);
@@ -304,5 +305,32 @@ test("3.26 Paid on a card already added, Type a card's search, ⚠ cards said to
   assert.ok(Array.isArray(ans.find.results));
   await until(bot, () => S.addsDone.includes("F1"));
   assert.ok(!(await bot.call("GET", "/api/scan/phone-adds")).body.some((a) => a.id === "F1"), "a search is never an add");
+  await bot.stop();
+});
+
+test("3.26.2 a ＋ Add for a picture read before the app restarted: it goes back in the inbox and is read again", { timeout: 30000 }, async () => {
+  const now = Date.now();
+  const bot = await startBot((home) => {
+    const inbox = path.join(home, "data", "scan-inbox");
+    for (const d of ["read", "done"]) fs.mkdirSync(path.join(inbox, d), { recursive: true });
+    fs.writeFileSync(path.join(inbox, ".finished-folder"), "x");
+    for (const n of ["phone-rr-0001-s.jpg", "phone-rr-0002-s.jpg"]) fs.writeFileSync(path.join(inbox, "read", n), JPEG);
+    fs.writeFileSync(path.join(inbox, "done", "phone-rr-0003-s.jpg"), JPEG);
+    fs.writeFileSync(path.join(inbox, "phone-status.json"), JSON.stringify({
+      "phone-rr-0001-s.jpg": { stage: "read", at: now, cards: [{ name: "2025 Panini Prizm WNBA Paige Bueckers #5 Blue Velocity RC", grade: "PSA 9" }] },
+      "phone-rr-0002-s.jpg": { stage: "added", at: now, skus: ["CRB-0001"] },
+      "phone-rr-0003-s.jpg": { stage: "reading", at: now },
+    }));
+  });
+  // the read one goes back; the added one and the one being read stay where they are; another computer's isn't here
+  const r = await bot.call("POST", "/api/scan/reread", { names: ["phone-rr-0001-s.jpg", "phone-rr-0002-s.jpg", "phone-rr-0003-s.jpg", "phone-rr-0009-s.jpg", "../x.jpg"] });
+  assert.deepEqual(r.body.back, ["phone-rr-0001-s.jpg"]);
+  const inbox = (await bot.call("GET", "/api/scan/inbox")).body.map((f) => f.name);
+  assert.ok(inbox.includes("phone-rr-0001-s.jpg"), "back in the inbox");
+  assert.ok(!inbox.includes("phone-rr-0002-s.jpg"), "an added picture is never read again");
+  const st = (await bot.call("GET", "/api/scan/phone-status?session=rr")).body;
+  assert.equal((st.pictures || st)["phone-rr-0001-s.jpg"].stage, "sent", "the phone sees it waiting to be read");
+  // asking again does nothing more
+  assert.deepEqual((await bot.call("POST", "/api/scan/reread", { names: ["phone-rr-0001-s.jpg"] })).body.back, []);
   await bot.stop();
 });

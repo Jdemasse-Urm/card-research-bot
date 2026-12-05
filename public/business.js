@@ -1280,6 +1280,11 @@ async function phoneAdds() {
     }
     const pages = a.names.map((n) => scan.pages.find((p) => p.file?.name === n && p.status === "done") || null);
     const mine = pages.filter(Boolean), missing = a.names.filter((_n, i) => !pages[i]);
+    // pictures this computer read before the app restarted: read again (the bot only puts back finished ones not added)
+    if (missing.length && Date.now() - a.at > 15000) {
+      const back = await fetch("/api/scan/reread", json("POST", { names: missing })).then((r) => r.json()).catch(() => null);
+      if (back?.back?.length) toast(`📱 ${plural(back.back.length, "picture")} to add from the phone read again (the app restarted since) — adding them next`, { ms: 6000 });
+    }
     if (!mine.length || (missing.length && Date.now() - a.at < 15 * 60000)) continue;
     // the cards the phone trusts: never one with a photo problem (12/05: a sliver of the next slab at the edge of a
     // picture went in as "PSA", $15.52) — plus ⚠ ones its person looked at and said are right. Nothing paid → ✍.

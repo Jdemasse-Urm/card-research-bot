@@ -885,6 +885,26 @@ app.post("/api/scan/phone-add", (req, res) => {
   relay.adds.set(id, { ...ask, id, by: phoneBy(req.body?.by), at: Date.now(), cloud: false });
   res.json({ ok: true, id });
 });
+// A ＋ Add from the phone for a picture this computer read before the app restarted (an update, a crash): Bulk scan's
+// list lived in the closed window, so the ask waited forever (12/05). The picture goes back in the inbox and is read
+// again — like an unfinished one at start (above) — and the ask goes on once it's read. Only a picture this computer
+// finished that never went into inventory; one being read, added, or read on another computer is left as it is.
+app.post("/api/scan/reread", (req, res) => {
+  if (!isLoopback(req.socket.remoteAddress)) return res.status(403).json({ error: "Only on the computer running the bot." });
+  const back = [];
+  for (const n of (Array.isArray(req.body?.names) ? req.body.names : []).map(phoneName).filter(Boolean).slice(0, 50)) {
+    const st = phoneStatus.get(n);
+    if (st?.stage !== "read" || st.typed || st.backOf || !fs.existsSync(path.join(FINISHED, n)) || [INBOX, TAKEN].some((d) => fs.existsSync(path.join(d, n)))) continue;
+    try {
+      fs.renameSync(path.join(FINISHED, n), path.join(INBOX, n));
+      setPhone(n, { stage: "sent", error: null });
+      back.push(n);
+    } catch {
+      /* the next ask tries again */
+    }
+  }
+  res.json({ ok: true, back });
+});
 app.get("/api/scan/phone-adds", (req, res) => {
   if (!isLoopback(req.socket.remoteAddress)) return res.status(403).json({ error: "Only on the computer running the bot." });
   res.json([...relay.adds.values()].map((a) => ({ ...a, mine: askIsMine(a) })));

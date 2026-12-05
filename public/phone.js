@@ -581,7 +581,9 @@ const realProblems = (p) => {
   return Math.max(p.found || 0, (p.cards || []).length) - all.length >= 1 ? all.filter((x) => x.problem !== "cut_off") : all;
 };
 /** The computer already looked at this picture's add and kept every card for a check */
-const allLeft = (p) => p.stage === "read" && p.addLeft > 0;
+/** cards the computer left for a check — never counting a card cut off at the edge (it was never this picture's) */
+const leftOf = (p) => Math.max(0, (p.addLeft || 0) - (p.cards || []).filter((c) => edge(p, c)).length);
+const allLeft = (p) => p.stage === "read" && leftOf(p) > 0;
 const canAdd = (p) => p.stage === "read" && !p.typed && !p.backOf && !p.addAsked && !p.replacedBy && !allLeft(p) && (p.cards || []).some((c, i) => trusted(c) && !sold(p, i));
 /** Sold from this phone (3.25): the computer recorded it (p.sold), or the sale is on its way there (p.selling) */
 const sold = (p, i) => p.sold?.[i] || p.selling?.[i] || null;
@@ -594,7 +596,7 @@ function cardStatus(p, c) {
   if (p.sold?.[i]) return "sold";
   if (p.selling?.[i]) return "selling";
   if (c.have?.cert) return "have";
-  if (p.stage === "added") return trusted(c) || p.sure?.[i] ? "added" : "check";
+  if (p.stage === "added") return trusted(c) || p.sure?.[i] || p.cardSkus?.[c.name] ? "added" : "check";
   if (c.problem) return "retake";
   if (p.sure?.[i] && p.addAsked) return "adding";
   if (!trusted(c) || allLeft(p)) return "check";
@@ -909,10 +911,10 @@ function caption(p) {
   if (p.stage === "held") return ["Waiting for the reader", "warn"];
   if (p.stage === "error") return ["Not read — tap", "bad"];
   if (p.stage === "found") return p.found ? [`${p.found - (p.problems || []).length + realProblems(p).length} found${realProblems(p).length ? `, ${realProblems(p).length} retake` : ""}`, realProblems(p).length ? "warn" : ""] : ["No card — retake", "bad"];
-  if (p.stage === "added") return [`In inventory${p.addLeft ? `, ${p.addLeft} to check` : ""}`, p.addLeft ? "warn" : "good"];
+  if (p.stage === "added") return [`In inventory${leftOf(p) ? `, ${leftOf(p)} to check` : ""}`, leftOf(p) ? "warn" : "good"];
   if (p.stage === "read" && p.backOf) return ["Back, read with the front", "good"];
   if (p.stage === "read" && p.addAsked) return ["Adding…", ""];
-  if (p.stage === "read" && allLeft(p)) return [`${p.addLeft} to check`, "warn"];
+  if (p.stage === "read" && allLeft(p)) return [`${leftOf(p)} to check`, "warn"];
   if (p.stage === "read") {
     const cards = (p.cards || []).filter((c) => !edge(p, c)), check = cards.filter((c) => !trusted(c)).length;
     if (!cards.length) return ["No card — retake", "bad"];
@@ -1090,7 +1092,7 @@ function openDetail(p) {
     ${stage ? `<p style="margin:4px 0 8px">${esc(stage)}</p>` : ""}${p.warn ? `<p class="why" style="color:var(--amber-text)">📷 ${esc(p.warn)}</p>` : ""}
     ${retakes.length ? `<p style="margin:8px 0 2px;color:var(--amber-text)">Retake it:</p><ul style="margin:0 0 8px">${retakes.join("")}</ul>` : ""}
     ${cards.join("")}
-    ${p.addLeft ? `<p style="color:var(--amber-text)">${plural(p.addLeft, "card")} left for a check on a computer (⚠, already in stock, or the back of a card).</p>` : ""}
+    ${leftOf(p) ? `<p style="color:var(--amber-text)">${plural(leftOf(p), "card")} left for a check on a computer (⚠, already in stock, or the back of a card).</p>` : ""}
     ${cards.length && !p.replacedBy ? `<p class="muted" style="font-size:13px">Fix anything wrong in Bulk scan on the computer: each fix teaches the reader.</p>` : ""}
     <div class="actions acts">${acts}</div>`);
   $("#detail").dataset.name = p.name;

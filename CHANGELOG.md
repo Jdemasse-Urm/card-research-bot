@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.26.2 — a picture read before an update still goes in; a card the computer numbered shows In inventory
+
+- **＋ Add after a restart.** Bulk scan keeps what it read only while the app is open. After an update or a crash, a ＋ Add from the phone for a picture read before it used to wait forever. Now that picture goes back in the inbox, is read again, and goes in. The computer says so ("1 picture to add from the phone read again"). Only a picture this computer finished that never went into inventory: never one being read, one already added, or one another computer read.
+- **The phone believes the computer.** A ⚠ card the computer gave a number (an "It's right", or one added on the computer) shows **In inventory**, not "Check on a computer". A card cut off at the edge no longer counts as "1 to check" on a picture that went in.
+
 ## 3.26.1 — the scanner knows which MJC store it talks to
 
 - The phone asks the store for its version. On a store older than 1.6.0, **Paid**, the card **search** and **It's right — ＋ Add** say they're waiting on the store deploy, and what to do until then, instead of trying. An older store would take "It's right" as a plain ＋ Add and leave the card unchecked without a word. On a store older than 1.5.0, the search says Sell and Type a card wait on it too.

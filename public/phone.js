@@ -608,13 +608,21 @@ const readFine = (p) => {
 /** cards the computer left for a check — never counting a card cut off at the edge (it was never this picture's) */
 const leftOf = (p) => Math.max(0, (p.addLeft || 0) - (p.cards || []).filter((c) => edge(p, c)).length);
 const allLeft = (p) => p.stage === "read" && leftOf(p) > 0;
-const canAdd = (p) => p.stage === "read" && !p.typed && !p.backOf && !p.addAsked && !p.replacedBy && !allLeft(p) && (p.cards || []).some((c, i) => trusted(c) && !sold(p, i));
+const canAdd = (p) => p.stage === "read" && !p.typed && !p.backOf && !p.addAsked && !p.replacedBy && !allLeft(p) && (p.cards || []).some((c, i) => trusted(c) && !sold(p, i) && !removedAt(p, c, i));
 /** Sold from this phone (3.25): the computer recorded it (p.sold), or the sale is on its way there (p.selling) */
 const sold = (p, i) => p.sold?.[i] || p.selling?.[i] || null;
 /** The number a card went into inventory as: from its sale, its Paid, or the computer's answer for the picture */
 const skuAt = (p, c, i) => p.sold?.[i]?.sku || p.paidSet?.[i]?.sku || skuOf(p, c) || "";
 /** Taken out of inventory: from this phone (✎ Edit → Remove), or its row is gone on the computer */
-const removedAt = (p, c, i) => Boolean(p.removed?.[i]) || Boolean(p.inv?.[skuAt(p, c, i)]?.gone);
+const removedAt = (p, c, i) => Boolean(p.removed?.[i]) || Boolean(p.inv?.[skuAt(p, c, i)]?.gone) || droppingAt(p, c, i);
+/** Being taken off the list (3.29.1): a card that never went into inventory, its Remove on the way to the computer */
+const droppingAt = (p, c, i) => Boolean(p.editAsk?.[i]?.set?.remove) && !skuAt(p, c, i);
+/**
+ * A card that can be taken off the list (3.29.1, Joseph: "I accidentally scanned it 3 times, it's only 1"): read,
+ * never added and never sold — the same slab scanned again, or the next card in the picture. Nothing in inventory
+ * changes; the computer drops it from its own list too.
+ */
+const canDrop = (p, c, i, st) => Boolean(c.name) && !p.typed && !p.book && !p.backOf && !p.replacedBy && ["read", "added"].includes(p.stage) && ["ready", "check", "retake", "have"].includes(st) && !skuAt(p, c, i) && !sold(p, i) && !p.sure?.[i];
 /**
  * A card as it stands (3.27): what the computer's inventory row says now (name, grade, the price guide's value, the
  * sticker, what it sold for, what was paid — null = not known yet), else what was read; a change sent from this phone
@@ -685,7 +693,7 @@ const gradeChip = (g) => (g && !/^raw$/i.test(g) ? `<span class="grade">${esc(g)
 /** Ask the computer that read these pictures to add their trusted cards to the shared inventory. */
 // 3.26: from a card's sheet, with that sheet's own Paid (given) — and ⚠ cards its person said are right (sure: indexes)
 async function addPictures(list, { paid: given = null, sure = [] } = {}) {
-  const n = list.flatMap((p) => (p.cards || []).filter((c, i) => (trusted(c) && !sold(p, i)) || sure.includes(i))).length;
+  const n = list.flatMap((p) => (p.cards || []).filter((c, i) => (trusted(c) && !sold(p, i) && !removedAt(p, c, i)) || sure.includes(i))).length;
   if (!n) return;
   const paid = given ?? Math.max(0, parseFloat($("#paid").value) || 0);
   $("#addBtn").disabled = true;
@@ -1198,16 +1206,18 @@ function openDetail(p) {
     sureAny ||= canSure;
     const links = `<span class="links">${page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">Price page</a>` : ""}<a href="${esc(soldLink(c))}" target="_blank" rel="noopener noreferrer">eBay sold</a></span>`;
     const canEdit = now.inInv && !editing && !p.editAsk?.[i] && st !== "removed";
-    return `<div class="cardLine"><span class="nm">${esc(now.name)}</span><span class="val">${now.value == null ? "No price" : usd(now.value)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${now.sku ? `<span>${esc(now.sku)}</span>` : ""}${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>` : ""}${canEdit ? `<button type="button" class="copy edit" data-edit="${i}">✎ Edit</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${four}${editBox}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" && st !== "removed" ? links : ""}</div>`;
+    return `<div class="cardLine"><span class="nm">${esc(now.name)}</span><span class="val">${now.value == null ? "No price" : usd(now.value)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${now.sku ? `<span>${esc(now.sku)}</span>` : ""}${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>` : ""}${canDrop(p, c, i, st) ? `<button type="button" class="copy drop" data-drop="${i}">✕ Remove</button>` : ""}${canEdit ? `<button type="button" class="copy edit" data-edit="${i}">✎ Edit</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${four}${editBox}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" && st !== "removed" ? links : ""}</div>`;
   });
   const retakes = realProblems(p).map((x) => `<li>${esc(x.position || "The card")}: ${esc(PROBLEM[x.problem] || x.problem)}</li>`);
-  const n = (p.cards || []).filter((c, i) => trusted(c) && !sold(p, i)).length;
+  const n = (p.cards || []).filter((c, i) => trusted(c) && !sold(p, i) && !removedAt(p, c, i)).length;
+  const drops = (p.cards || []).map((c, i) => i).filter((i) => canDrop(p, p.cards[i], i, cardStatus(p, p.cards[i])));
   const acts = [
     canAdd(p) || sureAny ? `<label class="sheetPaid">Paid $<input type="number" inputmode="decimal" min="0" step="0.01" id="sheetPaid" placeholder="optional — or later" value="${esc(sheetVals.paid)}"></label>` : "",
     canAdd(p) ? `<button type="button" class="btn gold" data-act="add">＋ Add ${plural(n, "card")}</button>` : "",
     needsRetake(p) ? `<button type="button" class="btn" data-act="retake">Retake this picture</button>` : "",
     p.stage === "queued" ? `<button type="button" class="btn gold" data-act="send">Try again now</button>` : "",
     lastUndoable() === p ? `<button type="button" class="btn danger" data-act="undo">Take it back</button>` : "",
+    drops.length > 1 ? `<button type="button" class="btn danger" data-dropall>Scanned by mistake — remove all ${drops.length}</button>` : "",
     `<button type="button" class="btn" data-act="close">Close</button>`,
   ].join("");
   setHTML($("#detailBody"), `<img class="pic" alt="" src="${thumbOf(p)}">
@@ -1578,6 +1588,16 @@ $("#detailBody").onclick = async (e) => {
     const i = +erem.dataset.eremove, now = cardNow(p, p.cards[i], i);
     return twoTaps(`remove|${p.name}|${i}`, `Tap again to take ${now.sku || "it"} out of inventory (it goes to the trash on the computer — it can be put back there).`, () => sendEdit(p, i, { remove: true }));
   }
+  // ✕ Remove (3.29.1): a card that isn't in inventory comes off the list — scanned twice, or not one of ours
+  const dropBtn = e.target.closest("[data-drop]");
+  if (dropBtn && p) {
+    const i = +dropBtn.dataset.drop;
+    return twoTaps(`drop|${p.name}|${i}`, "Tap again to take it off the list (scanned twice, or not your card). Nothing in inventory changes.", () => sendEdit(p, i, { remove: true }));
+  }
+  if (e.target.closest("[data-dropall]") && p) {
+    const all = (p.cards || []).map((c, i) => i).filter((i) => canDrop(p, p.cards[i], i, cardStatus(p, p.cards[i])));
+    return twoTaps(`dropall|${p.name}`, `Tap again to take all ${all.length} off the list. Nothing in inventory changes.`, async () => { for (const i of all) await sendEdit(p, i, { remove: true }); });
+  }
   const sellBtn = e.target.closest("[data-sell]");
   if (sellBtn && p) {
     $("#detail").close();
@@ -1646,7 +1666,7 @@ async function sendEdit(p, i, set) {
     p.askAt = Date.now();
     p.editAsk = { ...(p.editAsk || {}), [i]: { set, at: Date.now() } };
     sheetVals.edit = null;
-    say(set.remove ? `Taking ${sku} out of inventory…` : `Saving the changes on ${sku}…`, "good");
+    say(set.remove ? (sku ? `Taking ${sku} out of inventory…` : "Off the list ✓") : `Saving the changes on ${sku}…`, "good");
   } catch (err) {
     const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
     say(`Not saved: ${offline ? "no signal — press Save again when you have one (what you typed is still here)" : err.message}`, "bad");
@@ -1824,7 +1844,7 @@ async function saveCost(p, i) {
 const SELL_WHERE = ["Card show", "Local / cash", "Facebook", "Whatnot", "eBay", "Other"];
 const SELL_PAY = ["Cash", "Card", "Venmo", "PayPal", "Cash App", "Zelle", "Trade", "Other"];
 let selling = null; // { p, i } a read card · { typed: true, kind: "sell" | "add" } a typed one
-const canSell = (p, c, st) => Boolean(c.name) && !p.typed && !p.backOf && ["read", "added"].includes(p.stage) && !["replaced", "sold", "selling", "retake", "edge"].includes(st);
+const canSell = (p, c, st) => Boolean(c.name) && !p.typed && !p.backOf && ["read", "added"].includes(p.stage) && !["replaced", "sold", "selling", "retake", "edge", "removed"].includes(st);
 const optsHTML = (list, cur) => list.map((x) => `<button type="button" role="radio" data-v="${esc(x)}" aria-checked="${x === cur}">${esc(x)}</button>`).join("");
 function drawSell() {
   const typed = Boolean(selling.typed), kind = typed ? selling.kind : "sell";

@@ -976,7 +976,11 @@ function phoneAsk(b = {}) {
     if ("soldPrice" in d && amt(d.soldPrice) > 0) set.soldPrice = amt(d.soldPrice);
     if ("payment" in d && store.PAYMENTS.includes(d.payment) && d.payment !== "Store credit") set.payment = d.payment;
     if (d.remove === true) set.remove = true;
-    Object.assign(ask, { sku: store.clean.str(b.sku || data.sku, 24), set }); // data.sku: a 1.7.0 store kept no sku on an edit
+    // 3.29.1 (Joseph, 12/05: "I accidentally scanned it 3 times, it's only 1"): no number = a card that never went
+    // into inventory (a slab scanned twice, the next card in the picture). The one thing to do with it is take it off
+    // the phone's list — no row is touched.
+    const sku = store.clean.str(b.sku || data.sku, 24); // data.sku: a 1.7.0 store kept no sku on an edit
+    Object.assign(ask, { sku, set: sku ? set : set.remove ? { remove: true } : {} });
   }
   if (kind === "cost") Object.assign(ask, { cost: Number.isFinite(+b.paid) && b.paid !== "" && b.paid != null && +b.paid >= 0 ? Math.round(+b.paid * 100) / 100 : null, sku: store.clean.str(b.sku, 24) });
   if (kind === "find") ask.q = store.clean.str(b.q, 120);
@@ -984,7 +988,7 @@ function phoneAsk(b = {}) {
   if (kind === "add") ask.sure = (Array.isArray(b.ok) ? b.ok : []).slice(0, 50).map((x) => ({ pic: isPhonePic(inboxName(x?.pic)) ? inboxName(x.pic) : "", name: store.clean.str(x?.name, 160) })).filter((x) => x.pic && x.name);
   const ok = kind === "sell" ? ask.price > 0 && pic && (!typed || cards.length)
     : kind === "cost" ? pic && ask.cost != null && (ask.sku || cards.length)
-    : kind === "edit" ? pic && ask.sku && Object.keys(ask.set).length
+    : kind === "edit" ? pic && Object.keys(ask.set).length
     : kind === "find" ? pic && ask.q.length >= 3
     : typed ? pic && cards.length : names.length;
   return ok ? ask : null;

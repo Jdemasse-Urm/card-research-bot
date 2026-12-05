@@ -438,3 +438,32 @@ test("3.29 the day's book: a card sold or bought today on a computer joins a pho
   assert.deepEqual([pub.mode, pub.sold[0].price, pub.inv[other.sku].s], ["sell", 4, 4]);
   await bot.stop();
 });
+
+test("3.29.1 a read card that never went into inventory comes off the phone's list (scanned twice): an edit with no number takes only Remove", { timeout: 30000 }, async () => {
+  const bot = await startBot();
+  const before = (await bot.call("GET", "/api/inventory")).body.length;
+  const wemby = { name: "2023 Donruss Optic Victor Wembanyama #225 RC", grade: "PSA 9" };
+  // the same slab in a second picture: ✕ Remove on the phone — no inventory number, so nothing but Remove is kept
+  const rm = await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: "phone-dup-0002-s.jpg", i: 4, cards: [wemby], names: [], data: { set: { remove: true, listPrice: 50, name: "Something else" } }, by: "Joseph" });
+  assert.equal(rm.status, 200, rm.text);
+  const a = (await bot.call("GET", "/api/scan/phone-adds")).body.find((x) => x.id === rm.body.id);
+  assert.deepEqual([a.kind, a.sku, a.i, a.mine, a.typed], ["edit", "", 4, true, false]);
+  assert.deepEqual(a.set, { remove: true }, "a card with no row has nothing else to change");
+  assert.equal(a.cards[0].grade, "PSA 9", "the computer is told which card (name and grade)");
+  // anything else with no number is still "which card?"
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: "phone-dup-0002-s.jpg", i: 4, data: { set: { name: "X", listPrice: 5 } } })).status, 400);
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "edit", pic: "phone-dup-0002-s.jpg", i: 4, data: { set: { remove: "yes" } } })).status, 400);
+  // the computer has nothing to change in inventory: it answers, and the picture's status says the card is off the list
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${rm.body.id}/done`, {})).status, 200);
+  const b = (await bot.call("GET", "/api/scan/phone-status?session=dup")).body, st = b.pictures || b;
+  const p = st["phone-dup-0002-s.jpg"];
+  assert.ok(p.removed[4].at > 0);
+  assert.equal(p.removed[4].sku, "");
+  assert.equal(p.askError, null);
+  assert.equal((await bot.call("GET", "/api/inventory")).body.length, before, "no inventory row was touched");
+  assert.equal((await bot.call("GET", "/api/scan/phone-adds")).body.some((x) => x.id === rm.body.id), false);
+  // it reaches a phone that is away (through the store) like any other answer
+  const pub = await until(bot, () => S.statuses.map((s) => s.dup?.["phone-dup-0002-s.jpg"]).filter((x) => x?.removed?.[4]).pop(), 30000);
+  assert.equal(pub.removed[4].sku, "");
+  await bot.stop();
+});

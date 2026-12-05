@@ -1312,6 +1312,19 @@ async function phoneAdds() {
  * paid can be typed later. A typed card to add goes in the same way (✍ unless the phone said what was paid).
  * false = a scan started meanwhile (the next tick does it).
  */
+/**
+ * The card of a picture a phone means (3.29.1). 12/05: a Wembanyama PSA 9 sold from a picture that also showed a
+ * sliver of the same slab at its edge was recorded as the sliver ("PSA", $19.99) — the first card of that name. So:
+ * the card at the phone's place when its name and grade fit (this list loses cards as they're added, so the place
+ * alone isn't enough), else by name and grade, else by name without a photo problem, else by name.
+ */
+function phoneCard(page, a) {
+  const want = a.cards[0] || {}, same = (c) => normName(c.name) === normName(want.name);
+  const grade = (c) => normName(c.grade || "Raw") === normName(want.grade || "Raw");
+  const at = page.cards[a.i];
+  if (at && same(at) && grade(at)) return at;
+  return page.cards.find((c) => same(c) && grade(c)) || page.cards.find((c) => same(c) && !c.problem) || page.cards.find(same) || null;
+}
 async function phoneSellOrType(a) {
   const done = (body) => fetch(`/api/scan/phone-adds/${encodeURIComponent(a.id)}/done`, asPhone(json("POST", body), a.by)).catch(() => {});
   const want = a.cards[0] || {};
@@ -1336,10 +1349,23 @@ async function phoneSellOrType(a) {
   // empty is "not known" (✍); a sold card's price fixes its show sale too (the server does that on the save).
   if (a.kind === "edit") {
     try {
+      const s = a.set || {};
+      // 3.29.1: a card that never went into inventory (scanned twice, the next card in the picture) has no row —
+      // it leaves this computer's list too, so Add can't take it, and the bot takes it off the phone's list
+      if (s.remove && !a.sku) {
+        const page = scan.pages.find((p) => p.file?.name === a.pic && p.status === "done");
+        const c = page && phoneCard(page, a);
+        if (c) {
+          page.cards = page.cards.filter((x) => x !== c);
+          drawScan();
+        }
+        toast(`📱 ${want.name || "A card"} taken off the scan list (not added)`, { ms: 5000 });
+        await done({});
+        return true;
+      }
       const inv = await getJSON("/api/inventory");
       const row = a.sku && inv.find((r) => r.sku === a.sku);
       if (!row) throw new Error(`${a.sku || "that card"} isn't in inventory`);
-      const s = a.set || {};
       if (s.remove) {
         if (row.status === "sold") throw new Error(`${row.sku} is sold — undo its sale on a computer first`);
         const r = await fetch(`/api/inventory/${encodeURIComponent(row.id)}`, asPhone({ method: "DELETE" }, a.by));
@@ -1367,7 +1393,7 @@ async function phoneSellOrType(a) {
   try {
     // the card as this computer read it, when it did (its photos and cert come with it)
     const page = a.typed ? null : scan.pages.find((p) => p.file?.name === a.pic && p.status === "done");
-    const read = page?.cards.find((c) => normName(c.name) === normName(want.name)) || null;
+    const read = page ? phoneCard(page, a) : null;
     const card = read || want;
     let id = null, sku = "", pending = false;
     if (selling) {

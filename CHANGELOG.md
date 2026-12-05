@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.29.1 — a sale from a picture takes the right card; ✕ Remove a mis-scan on the iPad
+
+12/05, Joseph at a card show: "that Wembanyama card I just scanned in priced at $50 — I accidentally scanned it 3 times,
+it's only 1 and we sold it for $40."
+- **The sale takes the card the phone showed.** A picture that shows the slab and a sliver of the same slab at its edge
+  has two cards of one name; the sale was recorded as the first of them (the sliver: "PSA", $19.99) instead of the
+  PSA 9. Now it's the card at the phone's place when its name and grade fit, else by name and grade.
+- **✕ Remove on a card that isn't in inventory** (Cards → the card): scanned twice, or the next card in the picture.
+  Tap twice; it comes off the phone's list and off the computer's Bulk scan list, so ＋ Add can't take it. Nothing in
+  inventory changes. A picture with several such cards has **Scanned by mistake — remove all**.
+
 ## 3.29.0 — Selling | Buying, and the whole day's money on the iPad
 
 12/05, Joseph at a card show: "you should differentiate between what we bought and what we sold — we only bought 1 card

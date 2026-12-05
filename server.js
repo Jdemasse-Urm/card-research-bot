@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { exec, execFile } from "node:child_process";
 
 import { hasKey, resetClient, explainError, canRetryLater, MODEL, FALLBACK_MODEL, monthlyBudget, FREE_GROUNDED_PER_MONTH, aiQueue } from "./lib/ai.js";
-import { cardLookup, hotCards, ask, askBusiness, lotLookup, locateCards, readCards, precheckCards, writeListing, slabCheck, adviseInventory, readReceipt, findCards, CATEGORIES, PERIODS, kindOf } from "./lib/jobs.js";
+import { cardLookup, hotCards, ask, askBusiness, jeffery, lotLookup, locateCards, readCards, precheckCards, writeListing, slabCheck, adviseInventory, readReceipt, findCards, CATEGORIES, PERIODS, kindOf } from "./lib/jobs.js";
 import { runSelfTest } from "./lib/selftest.js";
 import * as store from "./lib/store.js";
 import * as pricecharting from "./lib/sources/pricecharting.js";
@@ -855,6 +855,7 @@ async function relayTick() {
       if (relay.adds.has(a.id)) continue;
       const ask = phoneAsk(a);
       if (ask?.kind === "find") findSoon(ask, a.id, Date.parse(a.at) || Date.now());
+      else if (ask?.kind === "ask") jefferySoon({ ...ask, by: phoneBy(a.by) }, a.id, Date.parse(a.at) || Date.now());
       else if (ask) relay.adds.set(a.id, { ...ask, id: a.id, by: phoneBy(a.by), at: Date.parse(a.at) || Date.now(), cloud: true });
     }
     bookSync();
@@ -973,6 +974,15 @@ function phoneAsk(b = {}) {
   // by themselves, into the box the phone names. It rides the store's asks that keep their own data (a plain add
   // keeps none) and is an add from here on — the same Add, with a location.
   if (b.kind === "stock") return pic ? { kind: "add", typed: false, names: [pic], pic: "", i: 0, cards: [], paid: 0, sure: [], stock: true, location: store.clean.str(data.location, 60) } : null;
+  // 3.31 Jeffery: a question from the phone's helper. It rides the same asks with its own data (the question, the last
+  // few turns, the card on screen) and is answered like a search — on its own picture-shaped name.
+  if (b.kind === "ask") {
+    const q = store.clean.str(data.q, 500);
+    const history = (Array.isArray(data.hist) ? data.hist : []).slice(-3).map((h) => ({ q: store.clean.str(h?.q, 300), a: store.clean.str(h?.a, 700) })).filter((h) => h.q && h.a);
+    const c = data.card && typeof data.card === "object" ? data.card : null;
+    const card = c && store.clean.str(c.name, 160) ? { name: store.clean.str(c.name, 160), grade: store.clean.str(c.grade, 30), sku: store.clean.str(c.sku, 24), value: money(c.value) || null, list: money(c.list) || null } : null;
+    return pic && q.length >= 2 ? { kind: "ask", typed: false, names: [], pic, i: 0, cards: [], paid: 0, q, history, card } : null;
+  }
   if (kind === "sell") Object.assign(ask, { price: money(b.price), soldOn: store.clean.oneOf(b.soldOn, SELL_WHERE, "Card show"), payment: store.clean.oneOf(b.payment, store.PAYMENTS.filter((p) => p !== "Store credit"), "Cash"), buyer: store.clean.str(b.buyer, 80), sku: store.clean.str(b.sku || data.sku, 24) });
   // one card of a lot sold together (3.27: "select all the cards we sold and then type in how much we sold the batch
   // for"): the lot's total and size go in the sale's note
@@ -1053,13 +1063,100 @@ app.get("/api/scan/find", async (req, res) => {
     res.status(502).json({ error: err.message });
   }
 });
+// ---- Jeffery, the phone's helper (3.31) ----
+// His brain is lib/jobs.js's jeffery(): the two Ask jobs this computer already has. Here: the SNAPSHOT he reads (every
+// amount counted by this code from the inventory rows — the same rows the iPad's Sold / Bought / Net come from), a
+// limit on how many questions an hour reach Gemini, and the two ways a question arrives (the store's asks, answered
+// like a search; or straight from a phone on the home Wi-Fi).
+const jeffAsked = []; // when each question went to Gemini (the last hour)
+const jeffing = new Set();
+const JEFF_PER_HOUR = 120;
+function jeffSnapshot(card = null) {
+  const day = new Date().toLocaleDateString("en-CA"), month = day.slice(0, 7), year = day.slice(0, 4);
+  const $ = (n) => "$" + (Math.round(n * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sum = (list, f) => Math.round(list.reduce((n, r) => n + (f(r) || 0), 0) * 100) / 100;
+  const rows = store.inventoryView().filter((r) => r.sku && !r.consignorId);
+  const qty = (r) => r.qty || 1, soldAmt = (r) => (r.soldPrice || 0) * qty(r);
+  const sold = rows.filter((r) => r.status === "sold" && r.soldPrice != null), stock = rows.filter((r) => r.status !== "sold");
+  const today = sold.filter((r) => r.soldDate === day);
+  const bought = stock.filter((r) => !r.costPending && r.cost > 0 && new Date(r.added || 0).toLocaleDateString("en-CA") === day);
+  const known = (list) => list.filter((r) => !r.costPending);
+  const pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : "—");
+  const out = [`TODAY is ${new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })} (${day}).`];
+  if (today.length) {
+    const pay = new Map();
+    for (const r of today) pay.set(r.payment || "not said", Math.round(((pay.get(r.payment || "not said") || 0) + soldAmt(r)) * 100) / 100);
+    const big = [...today].sort((a, b) => b.soldPrice - a.soldPrice)[0], st = today.filter((r) => r.listPrice > 0), gd = today.filter((r) => r.value > 0), kn = known(today);
+    out.push(`Sold today: ${$(sum(today, soldAmt))} on ${today.length} lines. By how it was paid: ${[...pay].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${$(v)}`).join(", ")}.`);
+    out.push(`Biggest sale today: ${$(big.soldPrice)} — ${big.name} (${big.sku}).`);
+    if (st.length) out.push(`Today's sales against their stickers: ${$(sum(st, soldAmt))} on ${$(sum(st, (r) => r.listPrice * qty(r)))} of stickers = ${pct(sum(st, soldAmt), sum(st, (r) => r.listPrice * qty(r)))} (${st.length} cards that had a sticker).`);
+    if (gd.length) out.push(`Today's sales against the price guide: ${$(sum(gd, soldAmt))} on ${$(sum(gd, (r) => r.value * qty(r)))} = ${pct(sum(gd, soldAmt), sum(gd, (r) => r.value * qty(r)))} (${gd.length} cards with a guide value).`);
+    out.push(kn.length ? `Profit today where what was paid is entered: ${$(sum(kn, (r) => (r.soldPrice - (r.cost || 0)) * qty(r)))} on ${kn.length} cards.` : "Profit today: can't be said yet — none of today's sold cards has what was paid entered.");
+    if (today.length - kn.length) out.push(`Sold today with what was paid NOT entered yet: ${today.length - kn.length} cards (so the true profit isn't known).`);
+  } else out.push("Sold today: nothing yet.");
+  out.push(`Bought today: ${$(sum(bought, (r) => r.cost * qty(r)))} (${bought.length} cards).`);
+  out.push(`Net today (sold − bought): ${$(sum(today, soldAmt) - sum(bought, (r) => r.cost * qty(r)))}.`);
+  const mo = sold.filter((r) => String(r.soldDate || "").startsWith(month)), yr = sold.filter((r) => String(r.soldDate || "").startsWith(year));
+  out.push(`Sold this month (${month}): ${$(sum(mo, soldAmt))} on ${mo.length} lines. Sold this year (${year}): ${$(sum(yr, soldAmt))} on ${yr.length} lines. Sold all time: ${$(sum(sold, soldAmt))} on ${sold.length} lines.`);
+  const sv = stock.filter((r) => r.value > 0), sl = stock.filter((r) => r.listPrice > 0), sc = known(stock).filter((r) => r.cost > 0);
+  out.push(`IN STOCK NOW: ${stock.length} lines (${stock.reduce((n, r) => n + qty(r), 0)} cards). Price guide: ${$(sum(sv, (r) => r.value * qty(r)))} (${sv.length} with a guide value). Stickers: ${$(sum(sl, (r) => r.listPrice * qty(r)))} (${sl.length} with a sticker). Paid: ${$(sum(sc, (r) => r.cost * qty(r)))} (${sc.length} with what was paid entered).`);
+  const line = (r) => [r.sku, r.name, r.grade || "Raw", r.status === "sold" ? `SOLD ${r.soldDate || ""} for ${$(r.soldPrice)}${r.payment ? ` (${r.payment})` : ""}${r.soldOn ? ` at ${r.soldOn}` : ""}${r.listPrice > 0 ? `, ${pct(r.soldPrice, r.listPrice)} of its sticker` : ""}` : `in stock${qty(r) > 1 ? ` ×${qty(r)}` : ""}`,
+    `guide ${r.value > 0 ? $(r.value) : "—"}`, `sticker ${r.listPrice > 0 ? $(r.listPrice) : "—"}`, `paid ${r.costPending ? "?" : $(r.cost || 0)}`, r.location ? `in ${r.location}` : "", r.facts?.cert ? `cert ${r.facts.cert}` : ""].filter(Boolean).join(" | ");
+  if (card) {
+    const mine = card.sku ? rows.find((r) => r.sku === card.sku) : null;
+    out.push(`THE CARD ON THE SCREEN (the question is probably about it): ${mine ? line(mine) : [card.name, card.grade || "Raw", "scanned, not in inventory yet", `guide ${card.value ? $(card.value) : "—"}`, `sticker ${card.list ? $(card.list) : "—"}`].join(" | ")}`);
+  }
+  const inStock = [...stock].sort((a, b) => (b.value || b.listPrice || 0) - (a.value || a.listPrice || 0)), gone = [...sold].sort((a, b) => String(b.soldDate || "").localeCompare(String(a.soldDate || "")) || b.soldPrice - a.soldPrice);
+  out.push(`CARDS IN STOCK${inStock.length > 150 ? ` (the 150 most valuable of ${inStock.length})` : ""} — number | card | grade | status | guide | sticker | paid:`, ...inStock.slice(0, 150).map(line));
+  out.push(`CARDS SOLD${gone.length > 80 ? ` (the newest 80 of ${gone.length})` : ""}:`, ...gone.slice(0, 80).map(line));
+  return out.join("\n").slice(0, 40000);
+}
+/** One question → what the phone shows. Never throws: a problem is an answer too. */
+async function jeffAnswer(ask, by) {
+  const q = ask.q;
+  if (!hasKey()) return { q, error: "I need the computer's Gemini key to think. On the computer: Card Research Bot → Settings → paste the key." };
+  const now = Date.now();
+  while (jeffAsked.length && now - jeffAsked[0] > 3600000) jeffAsked.shift();
+  if (jeffAsked.length >= JEFF_PER_HOUR) return { q, error: "That's a lot of questions this hour — give me a few minutes." };
+  jeffAsked.push(now);
+  try {
+    const inv = store.inventoryView();
+    const records = { inventory: inv, expenses: store.expenses(), customers: store.customers().map((c) => customerSummary(c, inv)), feeFor, today: new Date().toLocaleDateString("en-CA") };
+    const r = await jeffery({ question: q, history: ask.history || [], snapshot: jeffSnapshot(ask.card), records, who: by });
+    const cards = (r.cards || []).map((sku) => inv.find((x) => x.sku === sku)).filter(Boolean).map((x) => ({ sku: x.sku, name: x.name, grade: x.grade || "Raw", status: x.status === "sold" ? "sold" : "in_stock" }));
+    // (a long market answer ends at a whole line, not mid-word)
+    const full = String(r.answer || ""), answer = full.length > 3500 ? full.slice(0, full.lastIndexOf("\n", 3500) > 1500 ? full.lastIndexOf("\n", 3500) : 3500) + "\n…" : full;
+    return { q, answer, route: r.route, counted: store.clean.str(r.counted, 300), cards, followups: (r.followups || []).map((s) => store.clean.str(s, 80)).filter(Boolean).slice(0, 3), sources: (r.sources || []).filter((s) => /^https:\/\//.test(String(s?.url || ""))).slice(0, 4).map((s) => ({ title: store.clean.str(s.title, 90), url: String(s.url).slice(0, 300) })) };
+  } catch (err) {
+    return { q, error: /No Gemini API key/i.test(err.message) ? "I need the computer's Gemini key to think. On the computer: Card Research Bot → Settings → paste the key." : store.clean.str(explainError(err), 240) || "I couldn't think that one through — try again." };
+  }
+}
+function jefferySoon(ask, id, at) {
+  if (jeffing.has(id) || (!team.runsJobs() && Date.now() - at < 20000)) return;
+  jeffing.add(id);
+  jeffAnswer(ask, ask.by || "")
+    .then(async (jeff) => {
+      // answered like a search: on the question's own picture-shaped name, gone from the list after ten minutes
+      setPhone(ask.pic, { stage: "find", find: { q: ask.q, results: [], fixed: null, error: null, mine: [] }, jeff });
+      await mjc.call("DELETE", `/admin/scan/add/${encodeURIComponent(id)}`).catch(() => {});
+    })
+    .finally(() => setTimeout(() => jeffing.delete(id), 120000).unref?.());
+}
+// what he reads, for a look from this computer (read only): GET http://localhost:3737/api/jeffery/snapshot
+app.get("/api/jeffery/snapshot", (req, res) => (isLoopback(req.socket.remoteAddress) ? res.type("text/plain").send(jeffSnapshot()) : res.status(403).json({ error: "Only from this computer." })));
+// straight from the phone on the home Wi-Fi / Tailscale: the answer at once
+app.post("/api/scan/ask", async (req, res) => {
+  const ask = phoneAsk({ ...req.body, kind: "ask", pic: "phone-direct-70000-s.jpg" });
+  if (!ask) return res.status(400).json({ error: "Ask me something." });
+  res.json(await jeffAnswer(ask, phoneBy(req.body?.by) || who(req)));
+});
 /** Which computer does a Sell or a typed card: one computer each, so a sale is never recorded twice. A sale of a read
  *  card: the computer that read it (or, after 15 minutes with nobody on it, the one running the daily jobs); a typed
  *  card: the one running the daily jobs. An ask straight from the phone on the home Wi-Fi reached only this one. */
 const askIsMine = (a) => !a.cloud || !(a.kind === "sell" || a.kind === "cost" || a.kind === "edit" || a.typed) || (a.typed || (a.kind === "sell" && a.sku && !phoneStatus.has(a.pic)) ? team.runsJobs() : phoneStatus.has(a.pic) || (team.runsJobs() && Date.now() - a.at > 15 * 60000)); // (3.30: a sale by inventory number with no picture — Find in my inventory — is the daily-jobs computer's at once)
 app.post("/api/scan/phone-add", (req, res) => {
   const ask = phoneAsk(req.body);
-  if (!ask || ask.kind === "find") return res.status(400).json({ error: req.body?.kind === "sell" ? "What did it sell for?" : req.body?.kind === "cost" ? "What did you pay?" : req.body?.kind === "edit" ? "Nothing to change on that card." : "Which pictures?" });
+  if (!ask || ask.kind === "find" || ask.kind === "ask") return res.status(400).json({ error: req.body?.kind === "sell" ? "What did it sell for?" : req.body?.kind === "cost" ? "What did you pay?" : req.body?.kind === "edit" ? "Nothing to change on that card." : "Which pictures?" });
   const id = "L" + crypto.randomBytes(5).toString("hex");
   relay.adds.set(id, { ...ask, id, by: phoneBy(req.body?.by), at: Date.now(), cloud: false });
   res.json({ ok: true, id });
@@ -1719,9 +1816,11 @@ app.post("/api/inventory/:id/sell", (req, res) => {
 
 // ---- show mode: a quick register for card shows (sell several cards in one go, undo the last one)
 app.get("/api/show", (req, res) => {
-  const day = new Date().toISOString().slice(0, 10);
+  // (3.31: the day is this computer's day, like every sold date — it was the UTC day, so the register's "today"
+  // started over at 7 PM Eastern while the iPad's day went on)
+  const dayOf = (iso) => new Date(iso).toLocaleDateString("en-CA"), day = dayOf(Date.now());
   const sales = store.showSales();
-  const today = sales.filter((s) => s.at.slice(0, 10) === day);
+  const today = sales.filter((s) => dayOf(s.at) === day);
   const byPayment = {};
   for (const s of today) byPayment[s.payment] = Math.round(((byPayment[s.payment] || 0) + s.total) * 100) / 100;
   res.json({ ...(req.query.sku ? { sale: sales.find((s) => s.items.some((i) => i.sku === String(req.query.sku))) || null } : {}), today, recent: sales.slice(0, 30), totals: { sales: today.length, cards: today.reduce((n, s) => n + s.items.reduce((m, i) => m + i.qty, 0), 0), total: Math.round(today.reduce((n, s) => n + s.total, 0) * 100) / 100, byPayment } });

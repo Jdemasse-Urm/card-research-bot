@@ -1,5 +1,42 @@
 # Changelog
 
+## 3.31.0 — Jeffery, the MJC helper
+
+12/05, Joseph at the show: "Add a little ai chatbot and make a MJC mascot add him to the bottom right corner … have him
+be our little ai helper within our iPad management system also animate him so he does little moves and feels alive …
+he should be able to answer any questions about our inventory, prices, deals, market, profits all of it." His name is
+Jeffery.
+
+**What he does**
+- **He stands in the corner of the scanner** — on an iPad in the empty right end of the tab bar, on a phone just above
+  it — so he covers no button and no price. He breathes, blinks, hops, waves, and juggles a baseball, a basketball and
+  a football while he thinks. Settings → At a show → **Jeffery** puts him away.
+- **Every sale, he jumps:** "Cha-ching! $150 — that's $1,240 sold today." (No amounts while money is hidden.)
+- **Tap him and ask**, in plain words: how today is going (sold, bought, net, by how it was paid, against the stickers
+  and the price guide, profit where what you paid is entered), any card (what it sold for, its sticker, which box it
+  is in), what is left in stock, whether to take an offer, how to do something on the scanner — and the market: what a
+  card is going for right now.
+- **🧢 Ask Jeffery** on a card's sheet asks about that card: "A customer offered $110 for this — should I take it?"
+- **A card he names is a button.** It opens that card in Find in my inventory, where Sell, Edit and Undo already are.
+  He changes nothing himself.
+- The chat is kept for the day; **New chat** starts over.
+
+**How he thinks — nothing new to keep in step**
+- He is a face on the two Ask brains the computer already had: **Ask** (the market, by Google search) and **Ask about
+  my business** (the AI writes the query, code does the counting). One short Gemini call reads a snapshot that the
+  computer counts from its own inventory, and either answers from it or hands the question to one of those two. No
+  number in an answer is the AI's own arithmetic.
+- A question rides the same asks every phone button uses and comes back the way a Find search does, so the store
+  needed no change; on the home Wi-Fi the phone asks the computer directly.
+- He uses the Gemini key already in TCRB (without one he says so), at most 120 questions an hour.
+- A market answer comes from a search made at that moment and says so, with its sources: a place to start, not a
+  price guide.
+- `http://localhost:3737/api/jeffery/snapshot` on the computer shows exactly what he reads.
+
+**Fixed**
+- The show register's "today" ran on the UTC day, so its totals started over at 7 PM Eastern. It is the computer's own
+  day now, like the day book.
+
 ## 3.30.0 — the show desk: a 10-10 on the scanner
 
 12/05, Joseph at a card show: "do a 10-10 right now on our scanner app … make this the most elite high value management

@@ -50,7 +50,7 @@ const storeBefore = (v) => CLOUD && storeVersion != null && String(storeVersion)
 const STORE_LATER = "it comes with the MJC store's update (1.6.0), which is waiting on the store deploy on the computer.";
 // with no signal at all, the page still opens from the phone (the store's address is https, so it can keep a copy)
 // 3.30: this line changes with every release (a test holds it to package.json) — which scanner this page is
-const PAGE_V = "3.30.0";
+const PAGE_V = "3.31.0";
 let swReg = null;
 if (CLOUD && "serviceWorker" in navigator) navigator.serviceWorker.register("phone-sw.js", { updateViaCache: "none" }).then((r) => { swReg = r; }).catch(() => {});
 /** "2:45 PM" today, "Nov 5, 2:45 PM" before */
@@ -58,7 +58,7 @@ const when = (t) => new Date(t).toLocaleString(undefined, new Date(t).toDateStri
 
 // ---------------------------------------------------------------- this phone's settings (kept on the phone)
 
-const PREF_KEY = { who: "phoneWho", sound: "phoneSound", awake: "phoneAwake", theme: "phoneTheme", tab: "phoneTab", view: "phoneView", filter: "phoneFilter", sort: "phoneSort", buyPct: "phoneBuyPct", soldOn: "phoneSoldOn", payment: "phonePayment", mode: "phoneMode", box: "phoneBox", fee: "phoneFee", hide: "phoneHide" };
+const PREF_KEY = { who: "phoneWho", sound: "phoneSound", awake: "phoneAwake", theme: "phoneTheme", tab: "phoneTab", view: "phoneView", filter: "phoneFilter", sort: "phoneSort", buyPct: "phoneBuyPct", soldOn: "phoneSoldOn", payment: "phonePayment", mode: "phoneMode", box: "phoneBox", fee: "phoneFee", hide: "phoneHide", jeff: "phoneJeff" };
 const prefs = {
   // whose phone ("Joseph", "Dad"): asked once, sent with every picture and ＋ Add so the computers can tell (3.22)
   who: ls.get("phoneWho", ""),
@@ -83,6 +83,8 @@ const prefs = {
   box: ls.get("phoneBox", ""),
   fee: ls.get("phoneFee", null),
   hide: ls.get("phoneHide", false),
+  // 3.31: Jeffery, the helper, stands in the corner
+  jeff: ls.get("phoneJeff", true),
 };
 const setPref = (k, v) => { prefs[k] = v; ls.set(PREF_KEY[k], v); };
 const dayKey = () => new Date().toLocaleDateString("en-CA");
@@ -587,6 +589,7 @@ async function poll() {
       if (addedSkus.length) say(`In inventory: ${addedSkus.slice(0, 6).join(", ")}${addedSkus.length > 6 ? ` and ${addedSkus.length - 6} more` : ""} ✓`, "good");
       if (soldNow.length) say(`Sale recorded ✓ ${soldNow.slice(0, 3).map((v) => `${usd(v.price)}${v.sku ? ` (${v.sku})` : ""}`).join(", ")}${soldNow.length > 3 ? ` and ${soldNow.length - 3} more` : ""}`, "good");
       if (soldNow.length && prefs.sound) chime();
+      if (soldNow.length) jeffCheer(soldNow);
       if (paidNow.length) say(`What you paid is saved ✓ ${paidNow.map((v) => `${usd(v.paid)}${v.sku ? ` on ${v.sku}` : ""}`).join(", ")}`, "good");
       if (editedNow && !soldNow.length && !paidNow.length) say(`Saved on the computer ✓`, "good");
       save();
@@ -1225,6 +1228,7 @@ function drawSettings(m) {
   $("#awake").checked = prefs.awake;
   $("#awake").disabled = !("wakeLock" in navigator);
   $("#hideSet").checked = Boolean(prefs.hide);
+  $("#jeffSet").checked = Boolean(prefs.jeff);
   if (document.activeElement !== $("#feeSet")) $("#feeSet").value = feeToday() || "";
   const reading = computerAge != null && computerAge < (CLOUD ? 60 : 20);
   setHTML($("#connText"), CLOUD
@@ -1303,7 +1307,7 @@ function openDetail(p) {
     sureAny ||= canSure;
     const links = `<span class="links">${page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">Price page</a>` : ""}<a href="${esc(soldLink(c))}" target="_blank" rel="noopener noreferrer">eBay sold</a></span>`;
     const canEdit = now.inInv && !editing && !p.editAsk?.[i] && st !== "removed";
-    return `<div class="cardLine"><span class="nm">${esc(now.name)}</span><span class="val">${now.value == null ? "No price" : usd(now.value)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${!now.inInv && now.list != null ? `<span>🏷 ${usd(now.list)}</span>` : ""}${now.sku ? `<span>${esc(now.sku)}</span>` : ""}${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>${now.list > 0 ? `<button type="button" class="copy sell" data-stick="${i}">Sold at ${usd(now.list)}</button>` : ""}${(now.list ?? now.value) != null ? `<button type="button" class="copy" data-cust="${i}">👁 Customer</button>` : ""}` : ""}${st === "sold" && now.inInv && !p.editAsk?.[i] ? `<button type="button" class="copy drop" data-unsell="${i}">↩ Undo sale</button>` : ""}${canDrop(p, c, i, st) ? `<button type="button" class="copy drop" data-drop="${i}">✕ Remove</button>` : ""}${canEdit ? `<button type="button" class="copy edit" data-edit="${i}">✎ Edit</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${four}${editBox}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" && st !== "removed" ? links : ""}</div>`;
+    return `<div class="cardLine"><span class="nm">${esc(now.name)}</span><span class="val">${now.value == null ? "No price" : usd(now.value)}</span><span class="meta">${gradeChip(now.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${!now.inInv && now.list != null ? `<span>🏷 ${usd(now.list)}</span>` : ""}${now.sku ? `<span>${esc(now.sku)}</span>` : ""}${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>${now.list > 0 ? `<button type="button" class="copy sell" data-stick="${i}">Sold at ${usd(now.list)}</button>` : ""}${(now.list ?? now.value) != null ? `<button type="button" class="copy" data-cust="${i}">👁 Customer</button><button type="button" class="copy" data-jeff="${i}">🧢 Ask Jeffery</button>` : ""}` : ""}${st === "sold" && now.inInv && !p.editAsk?.[i] ? `<button type="button" class="copy drop" data-unsell="${i}">↩ Undo sale</button>` : ""}${canDrop(p, c, i, st) ? `<button type="button" class="copy drop" data-drop="${i}">✕ Remove</button>` : ""}${canEdit ? `<button type="button" class="copy edit" data-edit="${i}">✎ Edit</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${four}${editBox}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" && st !== "removed" ? links : ""}</div>`;
   });
   const retakes = realProblems(p).map((x) => `<li>${esc(x.position || "The card")}: ${esc(PROBLEM[x.problem] || x.problem)}</li>`);
   const n = (p.cards || []).filter((c, i) => addable(p, c, i)).length;
@@ -1702,6 +1706,13 @@ $("#detailBody").onclick = async (e) => {
   if (stickBtn && p) {
     const i = +stickBtn.dataset.stick, now = cardNow(p, p.cards[i], i);
     return twoTaps(`stick|${p.name}|${i}`, `Tap again: sold at its sticker, ${usd(now.list)} (${prefs.soldOn}, ${prefs.payment}).`, () => { $("#detail").close(); sellAt(p, i, now.list); });
+  }
+  // 3.31: ask Jeffery about this card (he gets what the iPad shows for it)
+  const jeffBtn = e.target.closest("[data-jeff]");
+  if (jeffBtn && p) {
+    const now = cardNow(p, p.cards[+jeffBtn.dataset.jeff], +jeffBtn.dataset.jeff);
+    $("#detail").close();
+    return openJeff({ name: now.name, grade: now.grade || "Raw", sku: now.inInv ? now.sku || "" : "", value: now.value ?? null, list: now.list ?? null });
   }
   const custBtn = e.target.closest("[data-cust]");
   if (custBtn && p) return openCustomer([custItem(cardNow(p, p.cards[+custBtn.dataset.cust], +custBtn.dataset.cust))]);
@@ -2537,13 +2548,176 @@ async function checkUpdate() {
 }
 function applyUpdate() {
   if (!updateTo || ls.get("phoneReloadedFor", "") === updateTo) return;
-  const quiet = !document.querySelector("dialog[open]") && !busy && !queueCount() && !picking && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") && Date.now() - lastShotAt > 20000;
+  const quiet = !document.querySelector("dialog[open]") && !busy && !jeff.busy && !queueCount() && !picking && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") && Date.now() - lastShotAt > 20000;
   if (!quiet) return;
   ls.set("phoneReloadedFor", updateTo);
   swReg?.update().catch(() => {});
   say(`Updating the scanner to ${updateTo}…`, "good");
   setTimeout(() => location.reload(), 900);
 }
+
+// ---------------------------------------------------------------- Jeffery (3.31)
+// Joseph, 12/05 at a show: "make a MJC mascot add him to the bottom right corner ... tied into gemini so we can ask
+// him questions ... our little ai helper within our iPad management system, also animate him so he does little moves
+// and feels alive." He is a face for the Ask the computer already has: a question goes to Card Research Bot (through
+// the store, answered like a search; or straight on the home Wi-Fi), which answers from its own records or from a
+// Google search. Here: the figure in the corner and his moves, the chat sheet, and the line he says when a sale
+// lands. He changes nothing himself — a card he names gets a button that opens it through Find in my inventory.
+const jeff = { log: [], busy: false, seq: 0, card: null, fresh: false, sayTimer: 0, moveTimer: 0 };
+{
+  const kept = ls.get("jeffLog", null);
+  if (kept && kept.day === dayKey() && Array.isArray(kept.log)) jeff.log = kept.log.slice(-30);
+}
+const jeffSave = () => ls.set("jeffLog", { day: dayKey(), log: jeff.log.slice(-30) });
+const JEFF_MOVES = [["hop", 700], ["wave", 1100], ["juggle", 3700], ["spark", 1000]];
+/** One of his little moves: hop, wave, juggle, spark, cheer */
+function jeffMove(kind, ms = 1100) {
+  const el = $("#jeff");
+  el.classList.remove("hop", "wave", "juggle", "spark", "cheer");
+  void el.offsetWidth; // the same move twice in a row starts again
+  el.classList.add(kind);
+  clearTimeout(jeff.moveTimer);
+  jeff.moveTimer = setTimeout(() => el.classList.remove(kind), ms);
+}
+/** A line in the bubble next to him (a tap on it opens the chat); empty = put it away */
+function jeffSays(text, ms = 6500) {
+  const b = $("#jeffSay");
+  clearTimeout(jeff.sayTimer);
+  b.hidden = !text || !prefs.jeff;
+  b.textContent = text || "";
+  if (text) jeff.sayTimer = setTimeout(() => (b.hidden = true), ms);
+}
+function drawJeffCorner() {
+  $("#jeff").hidden = !prefs.jeff;
+  document.body.classList.toggle("jeffOn", Boolean(prefs.jeff)); // (the page leaves him room: see .jeffOn in the styles)
+  $("#jeff").classList.toggle("think", jeff.busy);
+  if (!prefs.jeff) $("#jeffSay").hidden = true;
+}
+/** A sale just landed: he jumps, and says what the day is at (not the amounts while money is hidden) */
+function jeffCheer(soldNow) {
+  if (!prefs.jeff || soldNow.length > 3 || document.querySelector("dialog[open]")) return; // (a page just opened lists the whole day: no party)
+  jeffMove("cheer", 1300);
+  const sum = soldNow.reduce((n, v) => n + (v.price || 0), 0);
+  setTimeout(() => jeffSays(prefs.hide ? "Cha-ching! Another one sold." : `Cha-ching! ${usd(sum)} — that's ${usd(model().soldTotal)} sold today.`), 500);
+}
+/** His answers come as plain text or simple Markdown (a market answer): paragraphs, bold, bullets, links */
+function mdLite(text) {
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\[([^\]]{1,80})\]\((https:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const out = [];
+  let list = [];
+  const flush = () => { if (list.length) out.push(`<ul>${list.map((l) => `<li>${inline(l)}</li>`).join("")}</ul>`); list = []; };
+  for (const raw of String(text || "").split(/\n+/)) {
+    const l = raw.trim();
+    if (!l || /^\|?[\s:|-]{3,}$/.test(l)) continue; // an empty line, a table's rule
+    const b = l.match(/^(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (b) { list.push(b[1]); continue; }
+    flush();
+    const h = l.match(/^#{1,4}\s+(.*)$/);
+    out.push(h ? `<p><b>${inline(h[1])}</b></p>` : `<p>${inline(/^\|.*\|$/.test(l) ? l.replace(/^\||\|$/g, "").split("|").map((x) => x.trim()).filter(Boolean).join(" · ") : l)}</p>`);
+  }
+  flush();
+  return out.join("");
+}
+const JEFF_IDEAS = ["How's today going?", "How much came in as cash?", "What's my best card in stock?", "Which sales still need what we paid?", "What's hot in the market right now?"];
+const JEFF_CARD_IDEAS = ["What should I take for this card?", "What is this card going for lately?", "How's today going?"];
+function drawJeff() {
+  drawJeffCorner();
+  const el = $("#jeffLog");
+  const hello = `<div class="jeffMsg him"><p>Hey${prefs.who ? ` ${esc(prefs.who)}` : ""}! I'm Jeffery. Ask me how today is going, about a card, your inventory, your profit — or what something is worth out there.</p></div>`;
+  const one = (m) => m.who === "me" ? `<div class="jeffMsg me">${esc(m.text)}</div>`
+    : `<div class="jeffMsg him${m.error ? " bad" : ""}">${mdLite(m.text)}${m.counted ? `<span class="how">What I counted: ${esc(m.counted)}</span>` : ""}${m.route === "market" ? `<span class="how">From a Google search just now${m.sources?.length ? ` — ${m.sources.map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || "source")}</a>`).join(" · ")}` : ""}. Check it before you price off it.</span>` : ""}${m.cards?.length ? `<span class="jacts">${m.cards.map((c) => `<button type="button" class="copy" data-jcard="${esc(c.sku)}">${c.status === "sold" ? "Look at" : "Open"} ${esc(c.sku)}</button>`).join("")}</span>` : ""}</div>`;
+  if (setHTML(el, hello + jeff.log.map(one).join("") + (jeff.busy ? `<div class="jeffMsg him"><span class="jeffDots" role="status" aria-label="Jeffery is thinking"><i></i><i></i><i></i></span></div>` : ""))) el.scrollTop = el.scrollHeight;
+  const last = [...jeff.log].reverse().find((m) => m.who === "jeff");
+  // (opened from a card's sheet: that card's questions first, whatever was talked about before)
+  const ideas = jeff.busy ? [] : jeff.fresh && jeff.card ? JEFF_CARD_IDEAS : last && !last.error && last.followups?.length ? last.followups : jeff.card ? JEFF_CARD_IDEAS : JEFF_IDEAS;
+  setHTML($("#jeffChips"), ideas.map((q) => `<button type="button" class="copy" data-jq="${esc(q)}">${esc(q)}</button>`).join(""));
+  $("#jeffGo").disabled = jeff.busy;
+  $("#jeffSub").textContent = jeff.card ? `About: ${jeff.card.name}${jeff.card.grade && jeff.card.grade !== "Raw" ? ` (${jeff.card.grade})` : ""}` : "MJC's helper. Ask about today, a card, your inventory or the market.";
+}
+/** Through the store: the question rides an ask, a computer answers on the question's own picture-shaped name */
+async function jeffThroughStore(data, seq) {
+  const pic = `phone-${session}-${70000 + Math.floor(Math.random() * 9999)}-s.jpg`;
+  const res = await api(API.add, json({ kind: "ask", pic, i: 0, cards: [], names: [], data, by: prefs.who }));
+  const j = await res.json().catch(() => ({}));
+  if (res.status === 401) linkGone = true;
+  if (!res.ok) throw new Error(res.status === 400 && /which pictures/i.test(j.error || "") ? "I need the MJC store's update (1.7.0) to hear you." : j.error || `The store said ${res.status}`);
+  const end = Date.now() + 80000; // a market answer is a Google search: it can take half a minute
+  while (Date.now() < end && seq === jeff.seq) {
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const r = await api(API.status(session)).catch(() => null);
+    const s = r?.ok ? (await r.json().catch(() => ({}))).pictures?.[pic] : null;
+    if (s?.jeff) return s.jeff;
+  }
+  if (seq !== jeff.seq) return {};
+  throw new Error(computerAge == null || computerAge > 60 ? "No computer is open — I think on the computer, so open Card Research Bot on one." : "The computer didn't answer in time — ask me again.");
+}
+async function askJeff(given) {
+  const q = String(given || "").replace(/\s+/g, " ").trim().slice(0, 400);
+  if (!q || jeff.busy) return;
+  // the last few turns go along so "what about the other one?" makes sense; the store carries 4000 characters
+  const hist = [];
+  for (let k = 0; k + 1 < jeff.log.length; k++) if (jeff.log[k].who === "me" && jeff.log[k + 1].who === "jeff" && !jeff.log[k + 1].error) hist.push({ q: jeff.log[k].text.slice(0, 300), a: jeff.log[k + 1].text.slice(0, 500) });
+  const data = { q, hist: hist.slice(-3), ...(jeff.card ? { card: jeff.card } : {}) };
+  while (data.hist.length && JSON.stringify(data).length > 3600) data.hist.shift();
+  jeff.log.push({ who: "me", text: q, at: Date.now() });
+  jeff.busy = true;
+  jeff.fresh = false;
+  const seq = ++jeff.seq;
+  $("#jeffQ").value = "";
+  drawJeff();
+  let ans;
+  try {
+    if (CLOUD) ans = await jeffThroughStore(data, seq);
+    else {
+      const res = await api("/api/scan/ask", json({ data, by: prefs.who }));
+      ans = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(ans.error || `The computer said ${res.status}`);
+    }
+  } catch (err) {
+    ans = { error: /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false ? "No signal — I can't reach the computer right now." : err.message };
+  }
+  if (seq !== jeff.seq) return; // a new chat was started while he was thinking
+  jeff.busy = false;
+  jeff.log.push({ who: "jeff", text: ans.error || ans.answer || "I've got nothing on that one — ask me another way?", error: Boolean(ans.error), route: ans.route || "", counted: ans.counted || "", cards: ans.cards || [], followups: ans.followups || [], sources: ans.sources || [], at: Date.now() });
+  jeffSave();
+  drawJeff();
+  jeffMove(ans.error ? "wave" : "hop", 900);
+  if (!$("#jeffSheet").open) jeffSays(ans.error ? "Hmm — tap me, that one didn't work." : "Got it — tap me for the answer.");
+}
+/** The chat. `card` = what the question is about (from a card's sheet), or nothing */
+function openJeff(card = null) {
+  jeff.card = card;
+  jeff.fresh = Boolean(card);
+  jeffSays("");
+  drawJeff();
+  if (!$("#jeffSheet").open) $("#jeffSheet").showModal();
+  $("#jeffLog").scrollTop = $("#jeffLog").scrollHeight;
+}
+$("#jeff").onclick = () => openJeff();
+$("#jeffSay").onclick = () => openJeff();
+$("#jeffClose").onclick = () => $("#jeffSheet").close();
+$("#jeffForm").onsubmit = (e) => { e.preventDefault(); askJeff($("#jeffQ").value); };
+$("#jeffChips").onclick = (e) => { const b = e.target.closest("[data-jq]"); if (b) askJeff(b.dataset.jq); };
+$("#jeffNew").onclick = () => { jeff.seq++; jeff.busy = false; jeff.log = []; jeff.card = null; jeffSave(); drawJeff(); };
+$("#jeffLog").onclick = (e) => {
+  const b = e.target.closest("[data-jcard]");
+  if (!b) return;
+  // his card opens the way a typed number does: Find in my inventory (in stock → its Sell)
+  $("#jeffSheet").close();
+  openMine();
+  $("#fQ").value = b.dataset.jcard;
+  runMine(b.dataset.jcard, true);
+};
+$("#jeffSet").onchange = (e) => {
+  setPref("jeff", e.target.checked);
+  drawJeffCorner();
+  say(e.target.checked ? "Jeffery is back in the corner." : "Jeffery is put away. Settings brings him back.");
+};
+// he moves by himself now and then (never while a sheet is open, the page is hidden, or motion is turned down)
+setInterval(() => {
+  if (!prefs.jeff || document.hidden || jeff.busy || document.querySelector("dialog[open]") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (Math.random() < 0.6) jeffMove(...JEFF_MOVES[Math.floor(Math.random() * JEFF_MOVES.length)]);
+}, 9000);
 
 // ---------------------------------------------------------------- start
 
@@ -2556,6 +2730,16 @@ applyTheme();
 document.body.classList.toggle("hideMoney", Boolean(prefs.hide));
 setTab(prefs.tab);
 openWelcome(false);
+drawJeffCorner();
+// once a day he says hello — after the first-time welcome (or any sheet) is out of the way
+const jeffHello = (tries = 0) => {
+  if (!prefs.jeff || ls.get("jeffHello", "") === dayKey()) return;
+  if (document.querySelector("dialog[open]")) { if (tries < 60) setTimeout(() => jeffHello(tries + 1), 2000); return; }
+  ls.set("jeffHello", dayKey());
+  jeffMove("wave", 1100);
+  jeffSays(`Hey${prefs.who ? ` ${prefs.who}` : ""}! I'm Jeffery — tap me and ask about today, a card, or the market.`, 9000);
+};
+setTimeout(jeffHello, 2600);
 pump();
 poll();
 setInterval(() => { refreshSheet(); drawPill(); applyUpdate(); }, 2500);

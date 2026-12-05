@@ -557,3 +557,52 @@ test("3.30 the show desk: Stock mode's add with its box, a sale by inventory num
   assert.equal(line.who ?? line.by ?? line.user, "Joseph");
   await bot.stop();
 });
+
+test("3.31 Jeffery: a question from the phone is answered on its own name (like a search) and is never an add; what he reads is this computer's own count", { timeout: 60000 }, async () => {
+  const bot = await startBot();
+  const rows = (await bot.call("POST", "/api/inventory/many", { items: [
+    { name: "2025 Panini Mosaic Josh Allen Uptowns SSP", grade: "Raw", qty: 1, cost: 0, costPending: true, value: 350, listPrice: 375, status: "in_stock" },
+    { name: "1993 Fleer Michael Jordan #224", grade: "PSA 9", qty: 1, cost: 45, value: 45.69, status: "in_stock", location: "Case 2" },
+  ] })).body.rows;
+  const allen = rows.find((r) => /Josh Allen/.test(r.name));
+  assert.equal((await bot.call("POST", "/api/show/sale", { items: [{ id: allen.id, qty: 1, price: 340 }], payment: "Cash", soldOn: "Card show" })).status, 200);
+
+  // what he reads: the day's numbers, counted by code from the same inventory the day book uses (this computer only)
+  const snap = await bot.call("GET", "/api/jeffery/snapshot");
+  assert.equal(snap.status, 200);
+  assert.match(snap.text, /Sold today: \$340\.00 on 1 lines\. By how it was paid: Cash \$340\.00\./);
+  assert.match(snap.text, /against their stickers: \$340\.00 on \$375\.00 of stickers = 91%/);
+  assert.match(snap.text, /Bought today: \$45\.00 \(1 cards\)\./);
+  assert.match(snap.text, /Net today \(sold − bought\): \$295\.00\./);
+  assert.match(snap.text, /Sold today with what was paid NOT entered yet: 1 cards/);
+  assert.match(snap.text, new RegExp(`${allen.sku} \| 2025 Panini Mosaic Josh Allen Uptowns SSP \| Raw \| SOLD \d{4}-\d\d-\d\d for \$340\.00 \(Cash\) at Card show, 91% of its sticker`));
+  assert.match(snap.text, /1993 Fleer Michael Jordan #224 \| PSA 9 \| in stock \| guide \$45\.69 \| sticker — \| paid \$45\.00 \| in Case 2/);
+  // … and the day book the iPad shows says the same day (the computer's own day, not the UTC one)
+  const show = (await bot.call("GET", "/api/show")).body;
+  assert.equal(show.totals.total, 340);
+
+  // straight from the phone (home Wi-Fi): no question is no ask; with no Gemini key he says so — an answer, not a crash
+  assert.equal((await bot.call("POST", "/api/scan/ask", { data: { q: "?" } })).status, 400);
+  const direct = await bot.call("POST", "/api/scan/ask", { data: { q: "How's today going?", hist: [{ q: "hi", a: "hello" }], card: { name: "x", sku: allen.sku } }, by: "Joseph" });
+  assert.equal(direct.status, 200);
+  assert.equal(direct.body.q, "How's today going?");
+  assert.match(direct.body.error, /Gemini key/);
+  // a question never goes in as an add
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "ask", pic: "phone-jf-70001-s.jpg", data: { q: "How's today going?" } })).status, 400);
+
+  // through the store: a computer answers on the question's own name, then takes the ask off the store
+  S.adds.push({ id: "J1", names: [], kind: "ask", pic: "phone-jf-70002-s.jpg", data: { q: "What did the Josh Allen sell for?" }, by: "Joseph", at: new Date(Date.now() - 30000).toISOString() });
+  const ans = await until(bot, () => S.statuses.map((s) => s.jf?.["phone-jf-70002-s.jpg"]).filter(Boolean).pop(), 40000);
+  assert.equal(ans.stage, "find", "answered like a search, so the store forgets it after ten minutes");
+  assert.equal(ans.jeff.q, "What did the Josh Allen sell for?");
+  assert.match(ans.jeff.error, /Gemini key/);
+  await until(bot, () => S.addsDone.includes("J1"));
+  assert.ok(!(await bot.call("GET", "/api/scan/phone-adds")).body.some((a) => a.id === "J1"), "a question is never an add");
+  // a question with nothing in it is left alone (no answer, no crash)
+  S.adds.push({ id: "J2", names: [], kind: "ask", pic: "phone-jf-70003-s.jpg", data: {}, at: new Date(Date.now() - 30000).toISOString() });
+  await new Promise((r) => setTimeout(r, 4000));
+  assert.ok(!S.statuses.some((s) => s.jf?.["phone-jf-70003-s.jpg"]));
+  // nothing he was asked changed a thing
+  assert.equal((await bot.call("GET", "/api/show")).body.totals.total, 340);
+  await bot.stop();
+});

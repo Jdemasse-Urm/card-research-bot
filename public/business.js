@@ -1023,7 +1023,8 @@ const fileKey = (f) => `${f.webkitRelativePath || f.name}|${f.size}|${f.lastModi
 const scanCards = () => scan.pages.flatMap((p) => p.cards);
 const normName = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 /** A card a person should look at before it's added. */
-const needsCheck = (c) => c.confidence === "low" || Boolean(c.readBy) || Boolean(c.parallel_check) || Boolean(c.checklist?.note) || /says|no record/.test(c.certNote || "") || (Boolean(c.problem) && c.confidence !== "high");
+// a slab read with no grade number ("PSA" — 12/05, a sliver of the next slab at a picture's edge) is a misread too
+const needsCheck = (c) => c.confidence === "low" || Boolean(c.readBy) || Boolean(c.parallel_check) || Boolean(c.checklist?.note) || /says|no record/.test(c.certNote || "") || (Boolean(c.problem) && c.confidence !== "high") || /^(PSA|BGS|BVG|SGC|CGC|CSG|HGA|TAG)$/i.test(String(c.grade || "").trim());
 /** What spoiled a card's photo, in words (the finder's note; the phone shows the same). */
 const PROBLEM_LABEL = { glare: "glare", blurry: "blurry", cut_off: "cut off by the edge", too_small: "too small in the picture", covered: "something covers it" };
 /** "phone-mhx1a-0003-a.jpg" → "📱 picture 3" (the phone's own numbering) */
@@ -1273,15 +1274,26 @@ async function phoneAdds() {
   const asks = await getJSON("/api/scan/phone-adds").catch(() => []);
   for (const a of asks) {
     // a Sell, or a card typed on the phone (3.25) — one computer each (the bot says which: a.mine)
-    if (a.kind === "sell" || a.typed) {
+    if (a.kind === "sell" || a.kind === "cost" || a.typed) {
       if (a.mine && !(await phoneSellOrType(a))) return;
       continue;
     }
     const pages = a.names.map((n) => scan.pages.find((p) => p.file?.name === n && p.status === "done") || null);
     const mine = pages.filter(Boolean), missing = a.names.filter((_n, i) => !pages[i]);
     if (!mine.length || (missing.length && Date.now() - a.at < 15 * 60000)) continue;
-    const ok = mine.flatMap((p) => p.cards).filter((c) => c.include && c.name && !needsCheck(c));
-    const r = ok.length ? await addScanned(null, { cards: ok, paid: a.paid, by: a.by }) : { added: 0, doneCards: new Set() };
+    // the cards the phone trusts: never one with a photo problem (12/05: a sliver of the next slab at the edge of a
+    // picture went in as "PSA", $15.52) — plus ⚠ ones its person looked at and said are right. Nothing paid → ✍.
+    const sure = new Set((a.sure || []).map((x) => `${x.pic}|${normName(x.name)}`));
+    const ok = [];
+    for (const p of mine) {
+      for (const c of p.cards) {
+        if (!c.name || c.problem) continue;
+        const said = sure.has(`${p.file.name}|${normName(c.name)}`);
+        if (said) c.include = true;
+        if (c.include && (said || !needsCheck(c))) ok.push(c);
+      }
+    }
+    const r = ok.length ? await addScanned(null, { cards: ok, paid: a.paid, by: a.by, costPending: !a.paid }) : { added: 0, doneCards: new Set() };
     if (!r) return; // a scan started meanwhile: the next tick
     const left = Object.fromEntries(mine.map((p) => [p.file.name, p.cards.filter((c) => !r.doneCards.has(c)).length]));
     await fetch(`/api/scan/phone-adds/${encodeURIComponent(a.id)}/done`, asPhone(json("POST", { left, missing, added: r.doneCards.size }), a.by)).catch(() => {});
@@ -1299,6 +1311,22 @@ async function phoneSellOrType(a) {
   const done = (body) => fetch(`/api/scan/phone-adds/${encodeURIComponent(a.id)}/done`, asPhone(json("POST", body), a.by)).catch(() => {});
   const want = a.cards[0] || {};
   const selling = a.kind === "sell";
+  // what was paid for a card already added (3.26): by its number, else the newest ✍ one of that name and grade
+  if (a.kind === "cost") {
+    try {
+      const inv = await getJSON("/api/inventory");
+      const row = (a.sku && inv.find((r) => r.sku === a.sku)) || inv.filter((r) => r.costPending && normName(r.name) === normName(want.name) && normName(r.grade || "Raw") === normName(want.grade || "Raw")).sort((x, y) => (x.added < y.added ? 1 : -1))[0];
+      if (!row) throw new Error("that card isn't in inventory yet");
+      const r = await fetch(`/api/inventory/${encodeURIComponent(row.id)}`, asPhone(json("PATCH", { cost: a.cost }), a.by));
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't save it");
+      toast(`📱 ${row.name}: paid ${usd(a.cost)} ✓`, { ms: 5000 });
+      await done({ sku: row.sku });
+    } catch (err) {
+      await done({ error: err.message });
+      toast(`📱 What was paid didn't save: ${err.message}`, { error: true });
+    }
+    return true;
+  }
   try {
     // the card as this computer read it, when it did (its photos and cert come with it)
     const page = a.typed ? null : scan.pages.find((p) => p.file?.name === a.pic && p.status === "done");
@@ -1325,7 +1353,7 @@ async function phoneSellOrType(a) {
       // typed, or read on a computer that isn't this one: from what the phone says
       const cert = certOf(want);
       const r = await fetch("/api/inventory/many", asPhone(json("POST", { items: [{
-        name: want.name, grade: want.grade || "Raw", category: "other", qty: 1, cost: selling ? 0 : a.paid || 0, ...(selling || !a.paid ? { costPending: true } : {}),
+        name: want.name, grade: want.grade || "Raw", category: (String(want.url || "").match(/\/game\/(baseball|basketball|football|hockey|soccer)-cards|\/game\/(pokemon|one-piece|yugioh)/) || []).slice(1).filter(Boolean).map((x) => x.replace("one-piece", "onepiece"))[0] || "other", qty: 1, cost: selling ? 0 : a.paid || 0, ...(selling || !a.paid ? { costPending: true } : {}),
         value: want.value ?? null, priceUrl: want.url || null, location: "", status: "in_stock", purchased: today(), ...(cert ? { facts: { cert } } : {}),
         notes: `${a.typed ? "Typed" : "Scanned"} on the phone ${today()}${a.by ? ` (${a.by})` : ""}`,
       }] }), a.by));
@@ -1334,6 +1362,8 @@ async function phoneSellOrType(a) {
       id = j.rows?.[0]?.id;
       sku = j.rows?.[0]?.sku || "";
       pending = selling || !a.paid;
+      // picked from the price guide on the phone (3.26): valued now, in its grade
+      if (want.url && id) await fetch(`/api/inventory/${encodeURIComponent(id)}/revalue`, { method: "POST" }).catch(() => {});
     }
     if (selling) {
       const r = await fetch("/api/show/sale", asPhone(json("POST", { items: [{ id, qty: 1, price: a.price }], payment: a.payment, soldOn: a.soldOn, buyer: a.buyer, note: `Sold on ${a.by ? a.by + "'s" : "the"} phone` }), a.by));
@@ -1864,6 +1894,7 @@ async function addScanned(btn, phone = null) {
   let added = 0;
   const doneCards = new Set();
   const skusOf = new Map(); // file key → the inventory numbers its cards got (the phone shows them)
+  const cardSkusOf = new Map(); // file key → { card name: its number } (the phone's "Paid" on one card, 3.26)
   try {
     for (let i = 0; i < groups.length; i += 20) {
       const items = [];
@@ -1900,7 +1931,10 @@ async function addScanned(btn, phone = null) {
       newIds.push(...(j.rows || []).map((x) => x.id));
       groups.slice(i, i + 20).forEach((g, k) => g.forEach((c) => {
         doneCards.add(c);
-        if (j.rows?.[k]?.sku) skusOf.set(c.page.key, [...new Set([...(skusOf.get(c.page.key) || []), j.rows[k].sku])]);
+        if (j.rows?.[k]?.sku) {
+          skusOf.set(c.page.key, [...new Set([...(skusOf.get(c.page.key) || []), j.rows[k].sku])]);
+          cardSkusOf.set(c.page.key, { ...(cardSkusOf.get(c.page.key) || {}), [c.name]: j.rows[k].sku });
+        }
       }));
       // free memory for files whose cards are all done
       for (const [file] of imageCache) if (!groups.slice(i + 20).some((g) => g[0].page.file === file || g[0].page.back === file)) forgetPicture(file);
@@ -1913,7 +1947,7 @@ async function addScanned(btn, phone = null) {
   // that folder later reads it again, and the "have 1" chip shows what's already in)
   const keys = scan.pages.filter((p) => p.cards.some((c) => doneCards.has(c))).map((p) => p.key);
   // (a card sold from the phone says so on its own picture: not "in inventory")
-  if (keys.length) await fetch("/api/scan", json("DELETE", { keys, added: phone?.sold ? {} : Object.fromEntries(skusOf) })).catch(() => {});
+  if (keys.length) await fetch("/api/scan", json("DELETE", { keys, added: phone?.sold ? {} : Object.fromEntries(skusOf), cardSkus: phone?.sold ? {} : Object.fromEntries(cardSkusOf) })).catch(() => {});
   for (const p of scan.pages) p.cards = p.cards.filter((c) => !doneCards.has(c));
   scan.pages = scan.pages.filter((p) => p.cards.length || p.status !== "done");
   if (btn) delete btn.dataset.busy;

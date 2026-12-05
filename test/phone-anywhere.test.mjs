@@ -254,3 +254,55 @@ test("3.25 Sell and Type a card from the phone: one computer each; sold where it
   assert.equal((await bot.call("GET", "/api/attention")).body.costPending, 0);
   await bot.stop();
 });
+
+test("3.26 Paid on a card already added, Type a card's search, ⚠ cards said to be right", { timeout: 60000 }, async () => {
+  const bot = await startBot();
+  // Paid from the phone (12/05: "I just added a Jordan card … I wasn't able to add how much I paid for it")
+  const row = (await bot.call("POST", "/api/inventory/many", { items: [{ name: "1993 Fleer Michael Jordan #224", grade: "PSA 9", qty: 1, cost: 0, costPending: true, status: "in_stock" }] })).body.rows[0];
+  const c = await bot.call("POST", "/api/scan/phone-add", { kind: "cost", pic: "phone-paid-0002-s.jpg", i: 0, sku: row.sku, paid: "45.5", cards: [{ name: "1993 Fleer Michael Jordan #224", grade: "PSA 9" }], names: [], by: "Joseph" });
+  assert.equal(c.status, 200);
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "cost", pic: "phone-paid-0002-s.jpg", sku: row.sku, paid: "" })).status, 400, "no amount");
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "cost", pic: "phone-paid-0002-s.jpg", paid: 5 })).status, 400, "which card?");
+  const free = await bot.call("POST", "/api/scan/phone-add", { kind: "cost", pic: "phone-paid-0003-s.jpg", i: 0, paid: 0, cards: [{ name: "A gift", grade: "Raw" }] });
+  assert.equal(free.status, 200, "$0 is an answer");
+  const asks = (await bot.call("GET", "/api/scan/phone-adds")).body;
+  const ca = asks.find((a) => a.id === c.body.id);
+  assert.deepEqual([ca.kind, ca.cost, ca.sku, ca.mine, ca.i], ["cost", 45.5, row.sku, true, 0]);
+  assert.equal(asks.find((a) => a.id === free.body.id).cost, 0);
+  // what Bulk scan does with it (phoneSellOrType): the row's cost, then done → the phone shows it saved
+  assert.equal((await bot.call("PATCH", `/api/inventory/${row.id}`, { cost: 45.5 })).status, 200);
+  const fixed = (await bot.call("GET", "/api/inventory")).body.find((r) => r.id === row.id);
+  assert.deepEqual([fixed.cost, Boolean(fixed.costPending)], [45.5, false]);
+  assert.equal((await bot.call("POST", `/api/scan/phone-adds/${c.body.id}/done`, { sku: row.sku })).status, 200);
+  const st = (await bot.call("GET", "/api/scan/phone-status?session=paid")).body;
+  const pic = (st.pictures || st)["phone-paid-0002-s.jpg"];
+  assert.equal(pic.paidSet[0].paid, 45.5);
+  assert.equal(pic.paidSet[0].sku, row.sku);
+  assert.notEqual(pic.typed, true, "a cost ask never turns the picture into a typed card");
+  assert.ok(!(await bot.call("GET", "/api/activity")).body.some((x) => /cards from the phone/.test(x.text) && /Jordan/.test(x.text)), "not logged as an add");
+
+  // which card got which number goes back to the phone (its Paid finds the card's own number)
+  await bot.call("DELETE", "/api/scan", { keys: ["phone-paid-0004-s.jpg"], added: { "phone-paid-0004-s.jpg": ["CRB-0101", "CRB-0102"] }, cardSkus: { "phone-paid-0004-s.jpg": { "Card A": "CRB-0101", "Card B": "CRB-0102" } } });
+  const st4 = (await bot.call("GET", "/api/scan/phone-status?session=paid")).body;
+  assert.deepEqual((st4.pictures || st4)["phone-paid-0004-s.jpg"].cardSkus, { "Card A": "CRB-0101", "Card B": "CRB-0102" });
+
+  // ＋ Add with a ⚠ card its person said is right: the ask carries it (only real picture names)
+  const o = await bot.call("POST", "/api/scan/phone-add", { names: ["phone-paid-0005-s.jpg"], paid: 120, ok: [{ pic: "phone-paid-0005-s.jpg", name: "2021 Donruss Cade Cunningham #211 Teal Laser" }, { pic: "nope", name: "x" }] });
+  assert.equal(o.status, 200);
+  const oa = (await bot.call("GET", "/api/scan/phone-adds")).body.find((a) => a.id === o.body.id);
+  assert.deepEqual(oa.sure, [{ pic: "phone-paid-0005-s.jpg", name: "2021 Donruss Cade Cunningham #211 Teal Laser" }]);
+
+  // the search: straight (home Wi-Fi) — too short is no search; a search never goes in as an ask
+  const short = await bot.call("GET", "/api/scan/find?q=ab");
+  assert.deepEqual([short.status, short.body.results], [200, []]);
+  assert.equal((await bot.call("POST", "/api/scan/phone-add", { kind: "find", pic: "phone-paid-90001-s.jpg", q: "Topps 2025 Cooper Flagg" })).status, 400);
+  // … and through the store: a computer answers on the search's own name, then takes the ask off the store
+  S.adds.push({ id: "F1", names: [], kind: "find", pic: "phone-paid-90002-s.jpg", q: "zzqv no such card xq", at: new Date(Date.now() - 30000).toISOString() });
+  const ans = await until(bot, () => S.statuses.map((s) => s.paid?.["phone-paid-90002-s.jpg"]).filter(Boolean).pop(), 40000);
+  assert.equal(ans.stage, "find");
+  assert.equal(ans.find.q, "zzqv no such card xq");
+  assert.ok(Array.isArray(ans.find.results));
+  await until(bot, () => S.addsDone.includes("F1"));
+  assert.ok(!(await bot.call("GET", "/api/scan/phone-adds")).body.some((a) => a.id === "F1"), "a search is never an add");
+  await bot.stop();
+});

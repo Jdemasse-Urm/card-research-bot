@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { exec, execFile } from "node:child_process";
 
 import { hasKey, resetClient, explainError, canRetryLater, MODEL, FALLBACK_MODEL, monthlyBudget, FREE_GROUNDED_PER_MONTH, aiQueue } from "./lib/ai.js";
-import { cardLookup, hotCards, ask, askBusiness, lotLookup, locateCards, readCards, precheckCards, writeListing, slabCheck, adviseInventory, readReceipt, CATEGORIES, PERIODS, kindOf } from "./lib/jobs.js";
+import { cardLookup, hotCards, ask, askBusiness, lotLookup, locateCards, readCards, precheckCards, writeListing, slabCheck, adviseInventory, readReceipt, findCards, CATEGORIES, PERIODS, kindOf } from "./lib/jobs.js";
 import { runSelfTest } from "./lib/selftest.js";
 import * as store from "./lib/store.js";
 import * as pricecharting from "./lib/sources/pricecharting.js";
@@ -132,7 +132,7 @@ const phoneKeys = new Map(); // key -> expiry (ms)
 const SCAN_COOKIE = "cardbot_scan";
 const scannerToken = () => crypto.createHash("sha256").update("cardbot-scanner:" + (process.env.ACCESS_PIN || "")).digest("hex").slice(0, 32);
 const isScanner = (req) => SHARE && (req.headers.cookie || "").split(/;\s*/).includes(`${SCAN_COOKIE}=${scannerToken()}`);
-const SCANNER_ONLY = [/^GET \/phone\.(html|js)$/, /^GET \/api\/scan\/phone-status$/, /^POST \/api\/scan\/inbox$/, /^POST \/api\/scan\/phone-add$/,/^POST \/api\/scan\/inbox\/[^/]+\/single$/, /^DELETE \/api\/scan\/inbox\/[^/]+$/];
+const SCANNER_ONLY = [/^GET \/phone\.(html|js)$/, /^GET \/api\/scan\/phone-status$/, /^POST \/api\/scan\/inbox$/, /^POST \/api\/scan\/phone-add$/, /^GET \/api\/scan\/find$/,/^POST \/api\/scan\/inbox\/[^/]+\/single$/, /^DELETE \/api\/scan\/inbox\/[^/]+$/];
 const PHONE_GONE = "<!doctype html><meta name=viewport content='width=device-width'><p style='font:18px system-ui;padding:24px'>This link no longer works: the code expired, or the PIN was changed. On the computer, open Inventory → Bulk scan → 📱 Phone and scan the new code (then add it to your Home Screen again).</p>";
 app.get("/phone", (req, res) => {
   for (const [key, t] of phoneKeys) if (t < Date.now()) phoneKeys.delete(key);
@@ -752,7 +752,8 @@ async function relayTick() {
     for (const a of s.adds || []) {
       if (relay.adds.has(a.id)) continue;
       const ask = phoneAsk(a);
-      if (ask) relay.adds.set(a.id, { ...ask, id: a.id, by: phoneBy(a.by), at: Date.parse(a.at) || Date.now(), cloud: true });
+      if (ask?.kind === "find") findSoon(ask, a.id, Date.parse(a.at) || Date.now());
+      else if (ask) relay.adds.set(a.id, { ...ask, id: a.id, by: phoneBy(a.by), at: Date.parse(a.at) || Date.now(), cloud: true });
     }
     if (reading) {
       const first = team.runsJobs();
@@ -798,6 +799,8 @@ function publishSoon(name) {
 }
 async function publishStatus() {
   relay.pubTimer = null;
+  // Type a card searches (3.26) are read by the phone within seconds; old ones aren't sent again (the store drops them too)
+  for (const [n, v] of phoneStatus) if (v.stage === "find" && Date.now() - (v.at || 0) > 10 * 60000) phoneStatus.delete(n);
   const sessions = {};
   for (const s of [...relay.dirty].slice(0, 20)) {
     relay.dirty.delete(s);
@@ -835,19 +838,49 @@ function phoneAsk(b = {}) {
     name: store.clean.str(c?.name, 160), grade: store.clean.str(c?.grade, 30) || "Raw", cert: String(c?.cert || "").replace(/\D/g, "").slice(0, 12),
     value: money(c?.value) || null, url: /^https:\/\/www\.(sportscardspro|pricecharting)\.com\//.test(String(c?.url || "")) ? String(c.url).slice(0, 300) : "",
   })).filter((c) => c.name);
-  const kind = b.kind === "sell" ? "sell" : "add", typed = b.typed === true || b.typed === "true";
+  // 3.26: "cost" = what was paid for a card already added (by its number, else its name); "find" = Type a card's search
+  const kind = ["sell", "cost", "find"].includes(b.kind) ? b.kind : "add", typed = b.typed === true || b.typed === "true";
   const ask = { kind, typed, names, pic, i: Math.max(0, Math.min(50, parseInt(b.i, 10) || 0)), cards, paid: money(b.paid) };
   if (kind === "sell") Object.assign(ask, { price: money(b.price), soldOn: store.clean.oneOf(b.soldOn, SELL_WHERE, "Card show"), payment: store.clean.oneOf(b.payment, store.PAYMENTS.filter((p) => p !== "Store credit"), "Cash"), buyer: store.clean.str(b.buyer, 80) });
-  const ok = kind === "sell" ? ask.price > 0 && pic && (!typed || cards.length) : typed ? pic && cards.length : names.length;
+  if (kind === "cost") Object.assign(ask, { cost: Number.isFinite(+b.paid) && b.paid !== "" && b.paid != null && +b.paid >= 0 ? Math.round(+b.paid * 100) / 100 : null, sku: store.clean.str(b.sku, 24) });
+  if (kind === "find") ask.q = store.clean.str(b.q, 120);
+  // ⚠ cards the phone's person looked at and said are right ("It's right — ＋ Add"), by picture and name
+  if (kind === "add") ask.sure = (Array.isArray(b.ok) ? b.ok : []).slice(0, 50).map((x) => ({ pic: isPhonePic(inboxName(x?.pic)) ? inboxName(x.pic) : "", name: store.clean.str(x?.name, 160) })).filter((x) => x.pic && x.name);
+  const ok = kind === "sell" ? ask.price > 0 && pic && (!typed || cards.length)
+    : kind === "cost" ? pic && ask.cost != null && (ask.sku || cards.length)
+    : kind === "find" ? pic && ask.q.length >= 3
+    : typed ? pic && cards.length : names.length;
   return ok ? ask : null;
 }
+/** Type a card's search through the store: the computer running the daily jobs answers on the search's own
+ *  picture-shaped name (another one after 20 s, should that one be off); the phone reads it from the status. */
+const finding = new Set();
+function findSoon(ask, id, at) {
+  if (finding.has(id) || (!team.runsJobs() && Date.now() - at < 20000)) return;
+  finding.add(id);
+  findCards(ask.q)
+    .catch((err) => ({ results: [], error: err.message }))
+    .then(async (r) => {
+      setPhone(ask.pic, { stage: "find", find: { q: ask.q, results: (r.results || []).slice(0, 10), fixed: r.fixed || null, error: r.error || null } });
+      await mjc.call("DELETE", `/admin/scan/add/${encodeURIComponent(id)}`).catch(() => {});
+    })
+    .finally(() => setTimeout(() => finding.delete(id), 120000).unref?.());
+}
+// straight from the phone on the home Wi-Fi / Tailscale: the answer at once
+app.get("/api/scan/find", async (req, res) => {
+  try {
+    res.json(await findCards(req.query.q));
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
 /** Which computer does a Sell or a typed card: one computer each, so a sale is never recorded twice. A sale of a read
  *  card: the computer that read it (or, after 15 minutes with nobody on it, the one running the daily jobs); a typed
  *  card: the one running the daily jobs. An ask straight from the phone on the home Wi-Fi reached only this one. */
-const askIsMine = (a) => !a.cloud || !(a.kind === "sell" || a.typed) || (a.typed ? team.runsJobs() : phoneStatus.has(a.pic) || (team.runsJobs() && Date.now() - a.at > 15 * 60000));
+const askIsMine = (a) => !a.cloud || !(a.kind === "sell" || a.kind === "cost" || a.typed) || (a.typed ? team.runsJobs() : phoneStatus.has(a.pic) || (team.runsJobs() && Date.now() - a.at > 15 * 60000));
 app.post("/api/scan/phone-add", (req, res) => {
   const ask = phoneAsk(req.body);
-  if (!ask) return res.status(400).json({ error: req.body?.kind === "sell" ? "What did it sell for?" : "Which pictures?" });
+  if (!ask || ask.kind === "find") return res.status(400).json({ error: req.body?.kind === "sell" ? "What did it sell for?" : req.body?.kind === "cost" ? "What did you pay?" : "Which pictures?" });
   const id = "L" + crypto.randomBytes(5).toString("hex");
   relay.adds.set(id, { ...ask, id, by: phoneBy(req.body?.by), at: Date.now(), cloud: false });
   res.json({ ok: true, id });
@@ -866,17 +899,18 @@ app.post("/api/scan/phone-adds/:id/done", async (req, res) => {
   for (const name of a.names) if (!missing.has(name)) setPhone(name, { addLeft: Math.max(0, Math.min(50, parseInt(left[name], 10) || 0)), addDoneAt: Date.now() });
   // a Sell or a typed card (3.25): the answer goes on the picture the phone knows it by
   const error = store.clean.str(req.body?.error, 200);
-  if (a.pic && (a.kind === "sell" || a.typed)) {
+  if (a.pic && (a.kind === "sell" || a.kind === "cost" || a.typed)) {
     const sku = store.clean.str(req.body?.sku, 20);
     const patch = { addDoneAt: Date.now(), askError: error || null };
-    if (!error && a.typed) Object.assign(patch, { stage: a.kind === "sell" ? "read" : "added", typed: true, cards: a.cards.map((c) => ({ name: c.name, grade: c.grade, value: c.value })), skus: sku && a.kind !== "sell" ? [sku] : [] });
+    if (!error && a.kind === "cost") patch.paidSet = { ...(phoneStatus.get(a.pic)?.paidSet || {}), [a.i]: { paid: a.cost, sku, at: Date.now() } };
+    if (!error && a.typed && a.kind !== "cost") Object.assign(patch, { stage: a.kind === "sell" ? "read" : "added", typed: true, cards: a.cards.map((c) => ({ name: c.name, grade: c.grade, value: c.value })), skus: sku && a.kind !== "sell" ? [sku] : [] });
     if (!error && a.kind === "sell") patch.sold = { ...(phoneStatus.get(a.pic)?.sold || {}), [a.typed ? 0 : a.i]: { price: a.price, sku, at: Date.now() } };
     setPhone(a.pic, patch);
   }
   relay.adds.delete(a.id);
   if (a.cloud) await mjc.call("DELETE", `/admin/scan/add/${encodeURIComponent(a.id)}`).catch(() => {});
   // (a typed card or a sale is logged by the add and the sale themselves)
-  if (a.kind !== "sell" && !a.typed) log(req, `added ${req.body?.added || 0} cards from the phone`);
+  if (a.kind === "add" && !a.typed) log(req, `added ${req.body?.added || 0} cards from the phone`);
   res.json({ ok: true });
 });
 // The phone sends the camera's own JPEG as it is (Content-Type image/jpeg, ?name=) — no re-encoding on the phone and
@@ -952,7 +986,12 @@ app.delete("/api/scan/inbox/:name", (req, res) => {
 app.delete("/api/scan", (req, res) => {
   const keys = Array.isArray(req.body?.keys) ? new Set(req.body.keys.map(String)) : null;
   // added: { file key: ["CRB-0007", …] } — the cards went into inventory; the phone shows their numbers
-  for (const [key, skus] of Object.entries(req.body?.added || {})) setPhone(key, { stage: "added", skus: (Array.isArray(skus) ? skus : []).map((s) => store.clean.str(s, 20)).slice(0, 20) });
+  // cardSkus: { file key: { card name: "CRB-0007" } } — which card got which number (3.26: the phone's "Paid" on one card)
+  const cardSkus = req.body?.cardSkus || {};
+  for (const [key, skus] of Object.entries(req.body?.added || {})) {
+    const each = cardSkus[key] && typeof cardSkus[key] === "object" ? Object.fromEntries(Object.entries(cardSkus[key]).slice(0, 20).map(([n, s]) => [store.clean.str(n, 160), store.clean.str(s, 20)])) : null;
+    setPhone(key, { stage: "added", skus: (Array.isArray(skus) ? skus : []).map((s) => store.clean.str(s, 20)).slice(0, 20), ...(each ? { cardSkus: each } : {}) });
+  }
   const q = store.load("scan-queue", {});
   store.save("scan-queue", keys ? Object.fromEntries(Object.entries(q).filter(([k]) => !keys.has(k))) : {});
   res.json({ ok: true });

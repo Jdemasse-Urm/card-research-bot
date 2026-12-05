@@ -497,7 +497,7 @@ async function poll() {
       computerAge = j.computer;
       computerName = j.computerName || null;
       let readNow = 0, failedNow = 0;
-      const addedSkus = [], soldNow = [];
+      const addedSkus = [], soldNow = [], paidNow = [];
       for (const p of pics) {
         const s = j.pictures?.[p.name];
         if (!s || p.stage === "queued") continue;
@@ -509,7 +509,9 @@ async function poll() {
         // a Sell or a typed card the computer has done (3.25): sold, in inventory, or what went wrong
         for (const [k, v] of Object.entries(s.sold || {})) if (!p.sold?.[k]) soldNow.push(v);
         if (s.askError && s.askError !== p.askError && (s.addDoneAt || 0) > (p.askAt || 0) - 120000) say(`Didn't go through on the computer: ${s.askError}`, "bad");
-        Object.assign(p, { stage: s.stage, usd: (s.findUsd || 0) + (s.readUsd || 0), found: s.found ?? p.found, problems: s.problems || p.problems || [], cards: s.cards || p.cards, error: s.error || null, backOf: s.backOf || null, skus: s.skus || p.skus, addLeft: s.addLeft ?? p.addLeft, sold: s.sold || p.sold, askError: s.askError || null });
+        Object.assign(p, { stage: s.stage, usd: (s.findUsd || 0) + (s.readUsd || 0), found: s.found ?? p.found, problems: s.problems || p.problems || [], cards: s.cards || p.cards, error: s.error || null, backOf: s.backOf || null, skus: s.skus || p.skus, addLeft: s.addLeft ?? p.addLeft, sold: s.sold || p.sold, askError: s.askError || null, paidSet: s.paidSet || p.paidSet, cardSkus: s.cardSkus || p.cardSkus });
+        for (const k of Object.keys(s.paidSet || {})) if (p.costAsk?.[k]) (delete p.costAsk[k], paidNow.push(s.paidSet[k]));
+        if (s.askError && p.costAsk && (s.addDoneAt || 0) > (p.askAt || 0) - 120000) p.costAsk = null;
         if (p.selling && (s.addDoneAt || 0) > (p.askAt || 0) - 120000) p.selling = null;
         // an add the computer has dealt with (added, or left every card for a check) isn't "adding…" any more
         // (the computer's clock may be a little off the phone's: two minutes' grace; nothing after 10 minutes → ask again)
@@ -519,6 +521,7 @@ async function poll() {
       if (addedSkus.length) say(`In inventory: ${addedSkus.slice(0, 6).join(", ")}${addedSkus.length > 6 ? ` and ${addedSkus.length - 6} more` : ""} ✓`, "good");
       if (soldNow.length) say(`Sale recorded ✓ ${soldNow.map((v) => `${usd(v.price)}${v.sku ? ` (${v.sku})` : ""}`).join(", ")}`, "good");
       if (soldNow.length && prefs.sound) chime();
+      if (paidNow.length) say(`What you paid is saved ✓ ${paidNow.map((v) => `${usd(v.paid)}${v.sku ? ` on ${v.sku}` : ""}`).join(", ")}`, "good");
       save();
       draw();
     }
@@ -563,26 +566,36 @@ const firstSentence = (s) => String(s || "").split(/(?<=\.)\s/)[0];
 
 /** A card the computer would add without a check: no ⚠ note, no retake, not a slab already in stock */
 const trusted = (c) => Boolean(c.name) && !c.check && !c.problem && !c.have?.cert;
+/** A card cut off at the edge of a picture that has a whole card in it (12/05: the next slab, off to the side, was
+ *  read as a second card "PSA $15.52"): not this picture's card — left out of the list, the totals and ＋ Add */
+const edge = (p, c) => c.problem === "cut_off" && (p.cards || []).some((x) => x !== c && !x.problem);
+/** The picture's photo problems that matter: a cut-off card beside a whole one is the next card, not a retake */
+const realProblems = (p) => {
+  const all = p.problems || [];
+  return Math.max(p.found || 0, (p.cards || []).length) - all.length >= 1 ? all.filter((x) => x.problem !== "cut_off") : all;
+};
 /** The computer already looked at this picture's add and kept every card for a check */
 const allLeft = (p) => p.stage === "read" && p.addLeft > 0;
 const canAdd = (p) => p.stage === "read" && !p.typed && !p.backOf && !p.addAsked && !p.replacedBy && !allLeft(p) && (p.cards || []).some((c, i) => trusted(c) && !sold(p, i));
 /** Sold from this phone (3.25): the computer recorded it (p.sold), or the sale is on its way there (p.selling) */
 const sold = (p, i) => p.sold?.[i] || p.selling?.[i] || null;
 /** A picture worth taking again: the reader said so, couldn't read it, or found no card */
-const needsRetake = (p) => !p.replacedBy && !p.backOf && (p.problems?.length > 0 || p.stage === "error" || (p.stage === "found" && p.found === 0) || (p.stage === "read" && !(p.cards || []).length));
+const needsRetake = (p) => !p.replacedBy && !p.backOf && !p.typed && (realProblems(p).length > 0 || p.stage === "error" || (p.stage === "found" && p.found === 0) || (p.stage === "read" && !(p.cards || []).length));
 function cardStatus(p, c) {
   if (p.replacedBy) return "replaced";
   const i = (p.cards || []).indexOf(c);
+  if (edge(p, c)) return "edge";
   if (p.sold?.[i]) return "sold";
   if (p.selling?.[i]) return "selling";
   if (c.have?.cert) return "have";
-  if (p.stage === "added") return trusted(c) ? "added" : "check";
+  if (p.stage === "added") return trusted(c) || p.sure?.[i] ? "added" : "check";
   if (c.problem) return "retake";
+  if (p.sure?.[i] && p.addAsked) return "adding";
   if (!trusted(c) || allLeft(p)) return "check";
   if (p.addAsked) return "adding";
   return p.stage === "read" ? "ready" : "reading";
 }
-const STATUS_LABEL = { ready: "Ready to add", adding: "Adding…", added: "In inventory", check: "Check on a computer", retake: "Retake", have: "Already in stock", reading: "Reading", replaced: "Replaced", sold: "Sold", selling: "Sale sent" };
+const STATUS_LABEL = { ready: "Ready to add", adding: "Adding…", added: "In inventory", check: "Check on a computer", retake: "Retake", have: "Already in stock", reading: "Reading", replaced: "Replaced", sold: "Sold", selling: "Sale sent", edge: "At the edge — left out" };
 
 // ---- at a card show (3.24): the most to pay, want-list hits, copies already in stock, where a price came from
 
@@ -611,23 +624,27 @@ const skuFor = (p, c) => (p.stage === "added" && trusted(c) ? (p.skus || []).joi
 const gradeChip = (g) => (g && !/^raw$/i.test(g) ? `<span class="grade">${esc(g)}</span>` : `<span>Raw</span>`);
 
 /** Ask the computer that read these pictures to add their trusted cards to the shared inventory. */
-async function addPictures(list) {
-  const n = list.flatMap((p) => p.cards.filter(trusted)).length;
+// 3.26: from a card's sheet, with that sheet's own Paid (given) — and ⚠ cards its person said are right (sure: indexes)
+async function addPictures(list, { paid: given = null, sure = [] } = {}) {
+  const n = list.flatMap((p) => (p.cards || []).filter((c, i) => (trusted(c) && !sold(p, i)) || sure.includes(i))).length;
   if (!n) return;
-  const paid = Math.max(0, parseFloat($("#paid").value) || 0);
+  const paid = given ?? Math.max(0, parseFloat($("#paid").value) || 0);
   $("#addBtn").disabled = true;
   try {
-    const r = await api(API.add, json({ names: list.map((p) => p.name), paid, by: prefs.who }));
+    const ok = sure.map((i) => ({ pic: list[0].name, name: list[0].cards[i].name }));
+    const r = await api(API.add, json({ names: list.map((p) => p.name), paid, by: prefs.who, ...(ok.length ? { ok } : {}) }));
     const j = await r.json().catch(() => ({}));
     if (r.status === 401) linkGone = true;
     if (!r.ok) throw new Error(j.error || `The computer said ${r.status}`);
     const at = Date.now();
     for (const p of list) p.addAsked = at;
-    $("#paid").value = "";
+    if (sure.length) list[0].sure = { ...(list[0].sure || {}), ...Object.fromEntries(sure.map((i) => [i, true])) };
+    if (given == null) $("#paid").value = "";
+    else sheetVals.paid = "";
     const nobody = computerAge == null || computerAge > 60;
     say(nobody
       ? `${plural(n, "card")} will go in as soon as Card Research Bot is open on one of your computers.`
-      : `Adding ${plural(n, "card")}${paid ? `, ${usd(paid)} split by value` : ""}. Each shows its inventory number in a few seconds.`, "good");
+      : `Adding ${plural(n, "card")}${paid ? `, ${usd(paid)} split by value` : " — what you paid can go on each card's sheet later (Paid)"}. Each shows its inventory number in a few seconds.`, "good");
   } catch (err) {
     const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
     say(`Not added yet: ${offline ? "no signal — press ＋ Add again when you have one" : err.message}`, "bad");
@@ -659,7 +676,7 @@ function drawSoon() {
 function model() {
   const live = pics.filter((p) => !p.replacedBy);
   const rows = [];
-  for (const p of live) if (!p.backOf) (p.cards || []).forEach((c, i) => rows.push({ p, c, i, st: cardStatus(p, c) }));
+  for (const p of live) if (!p.backOf) (p.cards || []).forEach((c, i) => { if (!edge(p, c)) rows.push({ p, c, i, st: cardStatus(p, c) }); });
   const counts = { all: rows.length, ready: 0, check: 0, added: 0 };
   for (const r of rows) {
     if (r.st === "ready") counts.ready++;
@@ -885,13 +902,13 @@ function caption(p) {
   if (p.stage === "reading") return ["Reading…", ""];
   if (p.stage === "held") return ["Waiting for the reader", "warn"];
   if (p.stage === "error") return ["Not read — tap", "bad"];
-  if (p.stage === "found") return p.found ? [`${p.found} found${p.problems?.length ? `, ${p.problems.length} retake` : ""}`, p.problems?.length ? "warn" : ""] : ["No card — retake", "bad"];
+  if (p.stage === "found") return p.found ? [`${p.found - (p.problems || []).length + realProblems(p).length} found${realProblems(p).length ? `, ${realProblems(p).length} retake` : ""}`, realProblems(p).length ? "warn" : ""] : ["No card — retake", "bad"];
   if (p.stage === "added") return [`In inventory${p.addLeft ? `, ${p.addLeft} to check` : ""}`, p.addLeft ? "warn" : "good"];
   if (p.stage === "read" && p.backOf) return ["Back, read with the front", "good"];
   if (p.stage === "read" && p.addAsked) return ["Adding…", ""];
   if (p.stage === "read" && allLeft(p)) return [`${p.addLeft} to check`, "warn"];
   if (p.stage === "read") {
-    const cards = p.cards || [], check = cards.filter((c) => !trusted(c)).length;
+    const cards = (p.cards || []).filter((c) => !edge(p, c)), check = cards.filter((c) => !trusted(c)).length;
     if (!cards.length) return ["No card — retake", "bad"];
     const value = cards.reduce((n, c) => n + (c.value || 0), 0);
     return [`${cards.length === 1 ? "✓" : `✓ ${cards.length}`}${value ? ` ${usd(value)}` : ""}${check ? `, ${check} to check` : ""}`, check ? "warn" : "good"];
@@ -1008,8 +1025,14 @@ function applyTheme() {
 
 // ---- the picture sheet
 
+// what's typed on a card's sheet (Paid for ＋ Add, Paid on an added card) survives the sheet redrawing as it's read
+let sheetVals = { name: null, paid: "", cost: {} };
+const sheetPaid = () => Math.max(0, parseFloat(sheetVals.paid) || 0);
+/** A card's own number: the one the computer gave this card, else the picture's only one */
+const skuOf = (p, c) => p.cardSkus?.[c.name] || ((p.skus || []).length === 1 ? p.skus[0] : "");
 function openDetail(p) {
   if (!p) return;
+  if (sheetVals.name !== p.name) sheetVals = { name: p.name, paid: "", cost: {} };
   $("#detailTitle").textContent = p.typed ? "✍ Typed card" : `#${p.n}${p.side === "a" ? " front" : p.side === "b" ? " back" : ""}`;
   const stage = {
     queued: p.sendError ? `Not sent yet: ${p.sendError}. It keeps trying by itself; Try again sends it now.` : (navigator.onLine === false || sendTrouble === "no signal" || sendTrouble === "can't reach the computer") ? "Waiting on this phone for a signal." : "Sending…",
@@ -1022,9 +1045,10 @@ function openDetail(p) {
     read: p.backOf ? "Read together with its front." : allLeft(p) ? "The computer kept these for a check — fix them in Bulk scan." : "Read.",
   }[p.stage] || "";
   const copyable = Boolean(navigator.clipboard?.writeText) && window.isSecureContext;
+  let sureAny = false; // a ⚠ card here can go in with "It's right": the sheet's Paid box is for it too
   const cards = (p.cards || []).map((c, i) => {
     const st = cardStatus(p, c);
-    const why = c.have ? (c.have.cert ? `Already in inventory as ${c.have.sku} — the same slab (same PSA cert). It won't be added again.` : `You already have this card in this grade: ${c.have.sku}.`) : c.check ? `⚠ ${c.check}` : c.problem ? `${PROBLEM[c.problem] || c.problem} — retake it` : "";
+    const why = edge(p, c) ? "At the edge of the picture — another card beside this one. It's left out: not counted, never added. Take its own picture if you want it." : c.have ? (c.have.cert ? `Already in inventory as ${c.have.sku} — the same slab (same PSA cert). It won't be added again.` : `You already have this card in this grade: ${c.have.sku}.`) : c.check ? `⚠ ${c.check}` : c.problem ? `${PROBLEM[c.problem] || c.problem} — retake it` : "";
     // where the value came from, and the way to check it by hand (3.24): the price page it was read off, eBay sold
     const page = priceLink(c.url), pay = payUp(c.value);
     const facts = [
@@ -1033,17 +1057,24 @@ function openDetail(p) {
       pay != null ? `Pay up to ${usd(pay)} (${prefs.buyPct}% of ${usd(c.value)}).` : "",
       c.want ? `★ On your want list${c.want.max != null ? ` — up to ${usd(c.want.max)}` : ""}${c.want.n > 1 ? ` (${c.want.n} entries)` : ""}.` : "",
       c.owned ? `You have ${plural(c.owned, "copy")} of this card in stock (any grade).`.replace("copys", "copies") : "",
-      p.sold?.[i] ? `Sold for ${usd(p.sold[i].price)}${p.sold[i].sku ? ` — ${esc(p.sold[i].sku)}` : ""}. What you paid for it can be filled in on the computer (✍ Cost to fill in).` : "",
+      p.sold?.[i] ? `Sold for ${usd(p.sold[i].price)}${p.sold[i].sku ? ` — ${esc(p.sold[i].sku)}` : ""}. What you paid can go in below, or on the computer (✍ Cost to fill in).` : "",
       !p.sold?.[i] && p.selling?.[i] ? `Sold for ${usd(p.selling[i].price)} — it's recorded as soon as Card Research Bot has it on a computer.` : "",
+      p.paidSet?.[i] ? `Paid ${usd(p.paidSet[i].paid)} ✓${p.paidSet[i].sku ? ` (${esc(p.paidSet[i].sku)})` : ""}` : p.costAsk?.[i] ? `Paid ${usd(p.costAsk[i].paid)} — saving it…` : "",
     ].filter(Boolean);
+    // 3.26: an added card takes what was paid right here; a ⚠ card its person knows is right goes in with one tap
+    const paidLine = (st === "added" || st === "sold") && !p.paidSet?.[i] && !p.costAsk?.[i]
+      ? `<span class="paidLine"><input type="number" inputmode="decimal" min="0" step="0.01" data-costin="${i}" placeholder="What you paid $" value="${esc(sheetVals.cost[i] ?? "")}" aria-label="What you paid for ${esc(c.name)}"><button type="button" class="copy" data-cost="${i}">Save</button></span>` : "";
+    const canSure = st === "check" && !c.problem && !c.have && p.stage === "read" && !p.backOf && !p.replacedBy && !p.typed && !p.addAsked;
+    sureAny ||= canSure;
     const links = `<span class="links">${page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">Price page</a>` : ""}<a href="${esc(soldLink(c))}" target="_blank" rel="noopener noreferrer">eBay sold</a></span>`;
-    return `<div class="cardLine"><span class="nm">${esc(c.name)}</span><span class="val">${c.value == null ? "No price" : usd(c.value)}</span><span class="meta">${gradeChip(c.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${c.name && st !== "replaced" ? links : ""}</div>`;
+    return `<div class="cardLine"><span class="nm">${esc(c.name)}</span><span class="val">${c.value == null ? "No price" : usd(c.value)}</span><span class="meta">${gradeChip(c.grade)}<span class="st ${st}">${STATUS_LABEL[st]}</span>${c.position ? `<span>${esc(c.position)}</span>` : ""}${canSure ? `<button type="button" class="copy sure" data-sure="${i}">It's right — ＋ Add</button>` : ""}${canSell(p, c, st) ? `<button type="button" class="copy sell" data-sell="${i}">Sell</button>` : ""}${copyable ? `<button type="button" class="copy" data-copy="${i}">Copy name</button>` : ""}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}${facts.length ? `<span class="facts">${facts.join("<br>")}</span>` : ""}${paidLine}${c.name && st !== "replaced" && st !== "edge" ? links : ""}</div>`;
   });
-  const retakes = (p.problems || []).map((x) => `<li>${esc(x.position || "The card")}: ${esc(PROBLEM[x.problem] || x.problem)}</li>`);
-  const n = (p.cards || []).filter(trusted).length;
+  const retakes = realProblems(p).map((x) => `<li>${esc(x.position || "The card")}: ${esc(PROBLEM[x.problem] || x.problem)}</li>`);
+  const n = (p.cards || []).filter((c, i) => trusted(c) && !sold(p, i)).length;
   const acts = [
+    canAdd(p) || sureAny ? `<label class="sheetPaid">Paid $<input type="number" inputmode="decimal" min="0" step="0.01" id="sheetPaid" placeholder="optional — or later" value="${esc(sheetVals.paid)}"></label>` : "",
     canAdd(p) ? `<button type="button" class="btn gold" data-act="add">＋ Add ${plural(n, "card")}</button>` : "",
-    needsRetake(p) || p.problems?.length ? `<button type="button" class="btn" data-act="retake">Retake this picture</button>` : "",
+    needsRetake(p) ? `<button type="button" class="btn" data-act="retake">Retake this picture</button>` : "",
     p.stage === "queued" ? `<button type="button" class="btn gold" data-act="send">Try again now</button>` : "",
     lastUndoable() === p ? `<button type="button" class="btn danger" data-act="undo">Take it back</button>` : "",
     `<button type="button" class="btn" data-act="close">Close</button>`,
@@ -1211,6 +1242,13 @@ $("#detailBody").onclick = async (e) => {
     try { await navigator.clipboard.writeText(p.cards[+copy.dataset.copy].name); say("Name copied.", "good"); } catch { say("Couldn't copy on this phone.", "warn"); }
     return;
   }
+  const sureBtn = e.target.closest("[data-sure]");
+  if (sureBtn && p) {
+    $("#detail").close();
+    return addPictures([p], { paid: sheetPaid(), sure: [+sureBtn.dataset.sure] });
+  }
+  const costBtn = e.target.closest("[data-cost]");
+  if (costBtn && p) return saveCost(p, +costBtn.dataset.cost);
   const sellBtn = e.target.closest("[data-sell]");
   if (sellBtn && p) {
     $("#detail").close();
@@ -1220,7 +1258,7 @@ $("#detailBody").onclick = async (e) => {
   if (!act) return;
   $("#detail").close();
   if (!p) return;
-  if (act === "add") addPictures([p]);
+  if (act === "add") addPictures([p], { paid: sheetPaid() });
   else if (act === "retake") retake(p);
   else if (act === "undo") undoLast();
   else if (act === "send") sendNow();
@@ -1228,7 +1266,38 @@ $("#detailBody").onclick = async (e) => {
 // tapping outside a sheet closes it
 for (const d of $$("dialog.sheet")) d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
 // the sheet stays in step while it's open (the picture gets read meanwhile)
-const refreshSheet = () => { if ($("#detail").open) openDetail(byName($("#detail").dataset.name)); };
+// (not while a box on it is being typed in: a redraw would take the keyboard away)
+const refreshSheet = () => { if ($("#detail").open && !$("#detailBody").contains(document.activeElement)) openDetail(byName($("#detail").dataset.name)); };
+$("#detailBody").oninput = (e) => {
+  if (e.target.id === "sheetPaid") sheetVals.paid = e.target.value;
+  else if (e.target.dataset.costin != null) sheetVals.cost[e.target.dataset.costin] = e.target.value;
+};
+/** What was paid for a card already in inventory (3.26, Joseph: "I just added a Jordan card … but I wasn't able to add
+ *  how much I paid for it"): the computer puts it on that card's row (by its number) and the phone shows it saved. */
+async function saveCost(p, i) {
+  const paid = Math.round((parseFloat(sheetVals.cost[i]) || 0) * 100) / 100;
+  if (sheetVals.cost[i] == null || String(sheetVals.cost[i]).trim() === "" || !(paid >= 0)) return say("Type what you paid for it.", "bad");
+  const c = p.cards[i], sku = p.sold?.[i]?.sku || skuOf(p, c);
+  try {
+    const r = await api(API.add, json({ kind: "cost", pic: p.name, i, sku, paid, cards: [{ name: c.name, grade: c.grade }], names: [], by: prefs.who }));
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) linkGone = true;
+    if (CLOUD && r.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("the MJC store needs its update for this (run the store deploy on the computer) — or fill it in on the computer: ✍ Cost to fill in");
+    if (!r.ok) throw new Error(j.error || `The computer said ${r.status}`);
+    p.askAt = Date.now();
+    p.costAsk = { ...(p.costAsk || {}), [i]: { paid, at: Date.now() } };
+    delete sheetVals.cost[i];
+    say(`Paid ${usd(paid)} — saving it${sku ? ` on ${sku}` : ""}.`, "good");
+  } catch (err) {
+    const offline = /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false;
+    say(`Not saved: ${offline ? "no signal — press Save again when you have one" : err.message}`, "bad");
+  } finally {
+    save();
+    draw();
+    openDetail(p);
+    poll();
+  }
+}
 
 // ---------------------------------------------------------------- Sell and Type a card (3.25)
 // Joseph at a show: "if a client is trying to buy a card we should be able to scan the card, type the sales price and
@@ -1239,7 +1308,7 @@ const refreshSheet = () => { if ($("#detail").open) openDetail(byName($("#detail
 const SELL_WHERE = ["Card show", "Local / cash", "Facebook", "Whatnot", "eBay", "Other"];
 const SELL_PAY = ["Cash", "Card", "Venmo", "PayPal", "Cash App", "Zelle", "Trade", "Other"];
 let selling = null; // { p, i } a read card · { typed: true, kind: "sell" | "add" } a typed one
-const canSell = (p, c, st) => Boolean(c.name) && !p.typed && !p.backOf && ["read", "added"].includes(p.stage) && !["replaced", "sold", "selling", "retake"].includes(st);
+const canSell = (p, c, st) => Boolean(c.name) && !p.typed && !p.backOf && ["read", "added"].includes(p.stage) && !["replaced", "sold", "selling", "retake", "edge"].includes(st);
 const optsHTML = (list, cur) => list.map((x) => `<button type="button" role="radio" data-v="${esc(x)}" aria-checked="${x === cur}">${esc(x)}</button>`).join("");
 function drawSell() {
   const typed = Boolean(selling.typed), kind = typed ? selling.kind : "sell";
@@ -1272,6 +1341,8 @@ function openSell(p, i) {
 function openType() {
   selling = { typed: true, kind: "sell" };
   $("#sellForm").reset();
+  findState = { q: "", results: [], picked: null, busy: false, error: null, fixed: null, seq: findState.seq + 1 };
+  drawFind();
   drawSell();
   $("#sellSheet").showModal();
   setTimeout(() => $("#tName").focus(), 60);
@@ -1286,7 +1357,8 @@ async function sendSell(e) {
   if (typed) {
     const name = f.elements.name.value.replace(/\s+/g, " ").trim();
     if (!name) { say("Type the card — year, set, player, number.", "bad"); return $("#tName").focus(); }
-    desc = { name, grade: f.elements.grade.value.replace(/\s+/g, " ").trim() || "Raw", cert: f.elements.cert.value.replace(/\D/g, ""), value: null };
+    const picked = findState.picked != null ? findState.results[findState.picked] : null;
+    desc = { name, grade: f.elements.grade.value.replace(/\s+/g, " ").trim() || "Raw", cert: f.elements.cert.value.replace(/\D/g, ""), value: null, ...(picked ? { url: picked.url } : {}) };
     const n = ++card;
     p = { name: `phone-${session}-${String(n).padStart(4, "0")}-s.jpg`, n, side: "s", typed: true, stage: "sent", cards: [{ name: desc.name, grade: desc.grade, value: null }], at: Date.now() };
     i = 0;
@@ -1326,7 +1398,80 @@ async function sendSell(e) {
     poll();
   }
 }
+// ---- Type a card: pick it from the price guide (3.26, Joseph: "if I type in Topps 2025 cooper flag it should display a
+// bunch of options and I should be able to select it"). The options are the guide's own cards with their raw price —
+// straight from the computer on the home Wi-Fi / Tailscale, through the store from anywhere (a computer answers on the
+// search's own picture-shaped name). Picking one links its price page, so the computer values it in its grade.
+let findState = { q: "", results: [], picked: null, busy: false, error: null, fixed: null, seq: 0 };
+let findTimer = null;
+const cardTitle = (r) => `${String(r.set || "").replace(/\s*\([^)]*\)\s*$/, "")} ${r.name}`.replace(/\s+/g, " ").trim();
+function drawFind() {
+  const f = findState;
+  setHTML($("#tResults"), f.busy ? `<p class="note">Searching the price guide…</p>`
+    : f.error ? `<p class="note">${esc(f.error)}</p>`
+    : f.results.length ? `${f.fixed ? `<p class="note">Showing cards for “${esc(f.fixed)}”</p>` : ""}${f.results.map((r, k) => `<button type="button" data-pick="${k}" aria-pressed="${f.picked === k}"><span class="nm">${esc(cardTitle(r))}</span><span class="px">${r.raw != null ? `raw ${usd(r.raw)}` : ""}</span><span class="set">${esc(r.set)}${f.picked === k ? " · ✓ picked — its price page is linked" : ""}</span></button>`).join("")}`
+    : f.q ? `<p class="note">Nothing in the price guide for “${esc(f.q)}”. Check the spelling, or keep what you typed — it still goes in.</p>` : "");
+}
+async function runFind(q) {
+  q = String(q || "").replace(/\s+/g, " ").trim();
+  if (q.length < 3) return say("Type a few words of the card first.", "bad");
+  clearTimeout(findTimer);
+  const seq = ++findState.seq;
+  Object.assign(findState, { q, busy: true, error: null, results: [], picked: null, fixed: null });
+  drawFind();
+  try {
+    let r;
+    if (CLOUD) r = await findThroughStore(q, seq);
+    else {
+      const res = await api(`/api/scan/find?q=${encodeURIComponent(q)}`);
+      r = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(r.error || `The computer said ${res.status}`);
+    }
+    if (seq !== findState.seq) return;
+    Object.assign(findState, { busy: false, results: r.results || [], fixed: r.fixed || null, error: r.error ? `The price guide didn't answer (${r.error}). Keep what you typed — it still goes in.` : null });
+  } catch (err) {
+    if (seq !== findState.seq) return;
+    Object.assign(findState, { busy: false, error: /load failed|failed to fetch/i.test(err.message) || navigator.onLine === false ? "No signal — press Find again." : err.message });
+  }
+  drawFind();
+}
+/** Through the store: the search goes as an ask; the computer's answer comes back in this session's status */
+async function findThroughStore(q, seq) {
+  const pic = `phone-${session}-${90000 + Math.floor(Math.random() * 9999)}-s.jpg`;
+  const res = await api(API.add, json({ kind: "find", pic, q, names: [], by: prefs.who }));
+  const j = await res.json().catch(() => ({}));
+  if (res.status === 401) linkGone = true;
+  if (res.status === 400 && /which pictures/i.test(j.error || "")) throw new Error("Search needs the MJC store's update (run the store deploy on the computer). You can still type the card and add or sell it.");
+  if (!res.ok) throw new Error(j.error || `The store said ${res.status}`);
+  const end = Date.now() + 30000;
+  while (Date.now() < end && seq === findState.seq) {
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const r = await api(API.status(session)).catch(() => null);
+    const s = r?.ok ? (await r.json().catch(() => ({}))).pictures?.[pic] : null;
+    if (s?.find) return s.find;
+  }
+  if (seq !== findState.seq) return { results: [] };
+  throw new Error(computerAge == null || computerAge > 60 ? "No computer is open to search. Keep what you typed — it still goes in, and the computer prices it later." : "The computer didn't answer in time — press Find again.");
+}
+$("#tName").oninput = () => {
+  if (findState.picked != null) { findState.picked = null; drawFind(); }
+  clearTimeout(findTimer);
+  const q = $("#tName").value.trim();
+  if (q.length >= 5) findTimer = setTimeout(() => runFind(q), CLOUD ? 1300 : 700);
+};
+$("#tName").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); runFind($("#tName").value); } };
+$("#tFind").onclick = () => runFind($("#tName").value);
+$("#tResults").onclick = (e) => {
+  const b = e.target.closest("[data-pick]");
+  if (!b) return;
+  const r = findState.results[+b.dataset.pick];
+  clearTimeout(findTimer);
+  findState.picked = +b.dataset.pick;
+  $("#tName").value = cardTitle(r);
+  drawFind();
+};
 $("#sellForm").onsubmit = sendSell;
+
 $("#sellCancel").onclick = () => $("#sellSheet").close();
 $("#sellPrice").oninput = () => { const price = parseFloat($("#sellPrice").value) || 0; if (!$("#sellMore").hidden) $("#sellGo").textContent = price > 0 ? `Sell for ${usd(price)}` : "Sell"; };
 $("#sellQuick").onclick = (e) => { const b = e.target.closest("[data-q]"); if (b) { $("#sellPrice").value = b.dataset.q; $("#sellPrice").oninput(); } };

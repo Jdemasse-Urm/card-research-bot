@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.26.0 — type a card and pick it from the price guide, Paid on the phone, a cut-off card never goes in
+
+12/05, Joseph at a card show: "if I type in Topps 2025 cooper flag it should display a bunch of options and I should
+be able to select it", "I just added a Jordan card and the pricing was right but I wasn't able to add how much I paid
+for it", and "the second picture of the Cade batch … is getting confused because there's another card off to the side".
+- **Type a card → pick it.** Typing in Type a card searches the price guide (SportsCardsPro / PriceCharting) as you
+  type, or with **Find**. You get up to 12 real cards, each with its set and raw price. Tap one: its name fills in and
+  its price page is linked, so the computer values it in its grade the moment it goes in, and files it under the right
+  sport. Misspellings are fine: "Topps 2025 cooper flag" finds Cooper Flagg. When the guide finds fewer than 3, Gemini
+  rewrites the search the way the guide names cards and asks again, but only the guide's own cards are ever shown.
+  Works on the home Wi-Fi at once and from anywhere through the MJC store (1.6.0).
+- **Paid on the phone.** An added card's sheet has **What you paid $ … Save**. It goes on that card's own inventory row
+  (by its number, else the newest ✍ card of that name and grade) and the phone shows "Paid $45.00 ✓ (CRB-0002)". A
+  sold card takes it too. The ＋ Add on a card's sheet has its own **Paid $** box. Nothing typed → ✍ Cost to fill in,
+  as before.
+- **A card cut off at the edge of a picture is left out.** When a picture has a whole card and a sliver of the next one
+  beside it, the sliver isn't counted, valued, sold or added. Its sheet says why, and the picture doesn't ask for a
+  retake. On the computer, a card with a photo problem never goes in from the phone, and a slab read with no grade
+  number ("PSA") is ⚠. That phantom row was CRB-0004, at $15.52; it's in the trash.
+- **"It's right — ＋ Add"** on a ⚠ card you've looked at (a parallel that fits two versions, a backup read). It goes in
+  with one tap, with the Paid typed on its sheet.
+- The computer tells the phone which card got which number, so Paid on a picture with two cards finds the right one.
+- Search answers are dropped after 10 minutes, so searching all day never fills the phone's status record.
+- Needs the MJC store's update (1.6.0) for these from anywhere; until then the phone says so. On the home Wi-Fi they
+  work at once.
+
 ## 3.25.0 — sell from the scanner, type a card, fill in what you paid later, one set of keys for both computers
 
 12/05, Joseph at a card show: "if a client is trying to buy a card we should be able to scan the card, type the sales

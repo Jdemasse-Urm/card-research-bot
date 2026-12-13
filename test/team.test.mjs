@@ -270,6 +270,21 @@ test("the business's keys: saved once on the PC, Dad's Mac uses the same ones (s
   assert.ok(!JSON.stringify(st).includes(KEY), "the status names the keys, never shows them");
 });
 
+test("the logins: the phone / iPad PIN and the helper PIN set on the PC are the PINs on Dad's Mac too", { timeout: 30000 }, async () => {
+  // 12/13 Joseph: "one shared system with the same api keys and logins"
+  const saved = await A.call("POST", "/api/settings", { share: false, pin: "4821", helperPin: "1357" });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  await A.call("POST", "/api/team/sync");
+  const sealed = zlib.gunzipSync(files.get("keys")).toString("utf8");
+  assert.ok(!/4821|1357/.test(sealed), "the cloud copy never holds a PIN in the clear");
+  await B.call("POST", "/api/team/sync");
+  const env = () => fs.readFileSync(path.join(B.home, ".env"), "utf8");
+  assert.ok(await until(() => /^ACCESS_PIN=4821$/m.test(env()) && /^HELPER_PIN=1357$/m.test(env())), "Dad's Mac signs in with the same PINs");
+  assert.ok(!/^SHARE_ON_NETWORK=1$/m.test(env()), "whether a computer is open to the home network stays its own choice");
+  const names = (await B.call("GET", "/api/team")).data.keys.map((k) => k.name);
+  assert.ok(names.includes("ACCESS_PIN") && names.includes("HELPER_PIN"), names.join(", "));
+});
+
 test("photos: the PC's card photo goes up, and the Mac downloads it", { timeout: 60000 }, async () => {
   assert.ok(await until(async () => (await A.call("GET", `/api/inventory/${PHOTO_ROW}`)).data.photoUrls?.["front.jpg"]), "the PC uploaded it: " + A.log().slice(-800));
   await A.call("POST", "/api/team/sync");

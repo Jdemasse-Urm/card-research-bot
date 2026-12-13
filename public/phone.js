@@ -50,7 +50,7 @@ const storeBefore = (v) => CLOUD && storeVersion != null && String(storeVersion)
 const STORE_LATER = "it comes with the MJC store's update (1.6.0), which is waiting on the store deploy on the computer.";
 // with no signal at all, the page still opens from the phone (the store's address is https, so it can keep a copy)
 // 3.30: this line changes with every release (a test holds it to package.json) — which scanner this page is
-const PAGE_V = "3.31.0";
+const PAGE_V = "3.32.0";
 let swReg = null;
 if (CLOUD && "serviceWorker" in navigator) navigator.serviceWorker.register("phone-sw.js", { updateViaCache: "none" }).then((r) => { swReg = r; }).catch(() => {});
 /** "2:45 PM" today, "Nov 5, 2:45 PM" before */

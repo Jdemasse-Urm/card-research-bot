@@ -503,8 +503,42 @@ $("#cameraInput").onchange = (e) => { addFiles([...e.target.files]); e.target.va
 ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
 drop.addEventListener("drop", (e) => { e.stopPropagation(); addFiles([...e.dataTransfer.files]); });
+// 3.32 (Joseph 12/13: "drag and drop a photo of a card inside the TCRB, not just the iPhone app"): a picture dropped
+// ANYWHERE in the app goes where it makes sense — on Research it's researched (as before), on an open card's window it
+// becomes that card's photo, and everywhere else it goes to Inventory → Bulk scan, the same reader the phone's pictures
+// go to, so the card is read, priced and added from that list. One handler, here; business.js does the two inventory ends.
+const dragHasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+function dropTarget() {
+  if (modal.open) return $("#modalBody [data-carddrop]")?.__dropPhotos ? "card" : "busy";
+  return $("#tab-lookup").classList.contains("active") ? "lookup" : "scan";
+}
+const DROP_SAYS = { card: "Drop to put the picture on this card", lookup: "Drop to research the card", scan: "Drop to read the card — it goes to Inventory → 📥 Bulk scan, ready to add", busy: "Close this window first, then drop the picture" };
+const dropCover = Object.assign(document.createElement("div"), { className: "drop-cover", ariaHidden: "true" });
+document.body.append(dropCover);
+let dragDepth = 0;
+const coverOff = () => { dragDepth = 0; dropCover.classList.remove("on"); modal.classList.remove("drop-over"); };
+document.addEventListener("dragenter", (e) => {
+  if (!dragHasFiles(e)) return;
+  dragDepth++;
+  const to = dropTarget();
+  if (to === "card") modal.classList.add("drop-over"); // the dialog sits above the page: outline it instead
+  else { dropCover.textContent = DROP_SAYS[to]; dropCover.classList.add("on"); }
+});
+document.addEventListener("dragleave", (e) => { if (dragHasFiles(e) && --dragDepth <= 0) coverOff(); });
+window.addEventListener("drop", coverOff, true); // also when Research's own drop box takes it (it stops the event)
 document.addEventListener("dragover", (e) => e.preventDefault());
-document.addEventListener("drop", (e) => { e.preventDefault(); if ($("#tab-lookup").classList.contains("active")) addFiles([...e.dataTransfer.files]); });
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  const files = [...(e.dataTransfer?.files || [])];
+  if (!files.length) return;
+  const to = dropTarget();
+  if (to === "lookup") return addFiles(files);
+  if (to === "busy") return toast(DROP_SAYS.busy);
+  const pics = files.filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(f.name));
+  if (!pics.length) return toast("Drop a picture of the card (JPEG, PNG or WebP).", { error: true });
+  if (to === "card") return $("#modalBody [data-carddrop]").__dropPhotos(pics);
+  scanDropped(pics); // business.js
+});
 document.addEventListener("paste", (e) => {
   const files = [...(e.clipboardData?.files || [])];
   if (files.length && $("#tab-lookup").classList.contains("active")) addFiles(files);

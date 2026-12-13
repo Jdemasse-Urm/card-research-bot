@@ -1,5 +1,41 @@
 # Changelog
 
+## 3.32.0 — Add a card's boxes, drop a picture anywhere, one system on both computers, updates on every push
+
+12/13, Joseph: "on the manual add we need to add these fields Brand, Type of card (ie Prizm), Player name, Card number,
+Raw, Graded, Professional grader company, Grade. We also need to be able to drag and drop a photo of a card inside the
+TCRB not just the iPhone app. My dad and I's inventory manager are not tied together — it should be one shared system
+with the same api keys and logins … I should be able to update the system from here … it should also auto update
+anytime something is pushed."
+
+**Add a card**
+- A **🃏 The card** box at the top: **Brand** (Panini, Topps, Upper Deck… or type one), **Type of card** (Prizm,
+  Chrome…), **Player name**, **Card number**, then **Raw / Graded** — Graded shows **Professional grader company**
+  (PSA, BGS, SGC, CGC, TAG, Other) and **Grade** (10, 9.5, … or type it).
+- **The card name fills itself in** from those boxes (year, brand, type, player, number, parallel) until you type your
+  own name over it.
+- They fill the card's existing details, not new copies: Brand + Type of card are the card's set ("Panini Prizm" — what
+  the website, the checklist check and the price search already read), and Raw / Graded + company + grade are its grade
+  ("BGS 9.5"). A card added before opens with its brand split off the set and its grade split into the boxes.
+- **Photos on a new card**: 📷 Add photos, or drag pictures onto the window — they go on with the card when you click
+  Add card (before, a card had to be saved and reopened first).
+
+**Drag and drop a picture, anywhere**
+- On **Card Lookup**: researched, as before. On an **open card**: it becomes that card's photo. **Anywhere else** (Home,
+  Inventory, Shop…): it goes to **Inventory → 📥 Bulk scan** — the same reader the phone's pictures go to — so the card
+  is read, priced and added from that list. While a picture is dragged over the app, it says where it will go.
+
+**One system on both computers**
+- The **phone / iPad PIN** and the **helper PIN** are shared like the keys already were (Gemini, eBay, PSA, price sites):
+  set them on one computer and the other uses the same ones, so a phone or iPad signs in the same way on either.
+  Whether a computer is open to the home network stays its own setting.
+- Dad's Mac still has to **join** once: on the Mac, MJC store → ⚙ Setup → Shared inventory → paste the invite code from
+  Joseph's PC → Next → keep both (merge). From then on cards, sales, customers, keys and PINs are one set.
+
+**Updates reach both computers sooner**
+- Every computer now looks for a new version **every 20 minutes** (was 6 hours) and installs it at a quiet moment — so a
+  release reaches both computers within the hour. MJC store → ⚙ Setup → Shared inventory shows the version each computer runs.
+
 ## 3.31.0 — Jeffery, the MJC helper
 
 12/05, Joseph at the show: "Add a little ai chatbot and make a MJC mascot add him to the bottom right corner … have him

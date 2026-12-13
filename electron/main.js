@@ -241,13 +241,17 @@ ipcMain.handle("update:install", async (e, asset = {}) => {
   }
 });
 
-// Automatic: every 6 hours ask the app's update check (the server caches GitHub's answer) for a newer release,
+// Automatic: every 20 minutes ask the app's update check (the server caches GitHub's answer) for a newer release,
 // download and check it in the background, then install it at the first quiet moment (update.mjs quietMoment).
 // The new version starts by itself and says so in a notification (boot()).
+// 3.32 (Joseph 12/13: "if I make updates both my dad and I's system should be updated … anytime something is pushed"):
+// a push to main with a new version is released by itself (release.yml), and every computer looks every 20 minutes
+// (was 6 hours) — so a change reaches both computers within the hour, at a moment nobody is using them.
+const UPDATE_EVERY = 20 * 60000;
 async function autoUpdateTick() {
   if (!origin || SMOKE_TEST || !app.isPackaged || prefs.autoUpdate === false || installing) return;
   try {
-    if (!autoUpd.ready && Date.now() - autoUpd.checkedAt > 6 * 3600000) {
+    if (!autoUpd.ready && Date.now() - autoUpd.checkedAt > UPDATE_EVERY) {
       autoUpd.checkedAt = Date.now();
       const u = await (await fetch(origin + "/api/update-check")).json();
       const asset = u.available && u.latest !== autoUpd.failed ? (u.assets || []).find((a) => !badAsset(a)) : null;

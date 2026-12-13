@@ -11,6 +11,34 @@ const COMPANIES = ["PSA", "BGS", "SGC", "CGC", "TAG", "Other"];
 const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in local time (toISOString is UTC: tomorrow after 8 PM ET)
 const opts = (list, sel) => list.map((x) => `<option${x === sel ? " selected" : ""}>${esc(x)}</option>`).join("");
 
+// 3.32, the Add a card boxes (Joseph 12/13: "Brand, Type of card (ie Prizm), Player name, Card number, Raw, Graded,
+// Professional grader company, Grade"). They fill the card's EXISTING data, not new copies of it: Brand + Type of card
+// make its set ("Panini" + "Prizm" = facts.set "Panini Prizm", which the website, the checklist check and the price search
+// already read), and Raw / Graded + company + grade make its grade text ("PSA 10"). facts.brand is kept only so the two
+// boxes open again the way they were typed.
+const BRANDS = ["Panini", "Topps", "Bowman", "Upper Deck", "Donruss", "Fleer", "Leaf", "Score", "SkyBox", "Pacific", "Pinnacle", "Playoff", "Sage", "Wild Card", "Konami", "Bandai", "Pokémon"];
+const GRADE_NUMS = ["10", "9.5", "9", "8.5", "8", "7.5", "7", "6.5", "6", "5.5", "5", "4.5", "4", "3.5", "3", "2.5", "2", "1.5", "1", "Authentic"];
+/** "Panini Prizm" → { brand: "Panini", type: "Prizm" }: the brand saved with the card wins, else a known brand at the front. */
+function splitSet(set = "", brand = "") {
+  const s = String(set || "").trim(), low = s.toLowerCase();
+  const b = String(brand || "").trim() || BRANDS.find((x) => low === x.toLowerCase() || low.startsWith(x.toLowerCase() + " ")) || "";
+  return { brand: b, type: b && low.startsWith(b.toLowerCase()) ? s.slice(b.length).trim() : s };
+}
+/** Brand + Type of card → the set ("Panini" + "Prizm" = "Panini Prizm"; a type that already starts with the brand stays as typed). */
+function joinSet(brand = "", type = "") {
+  const b = String(brand || "").trim(), t = String(type || "").trim();
+  return b && !t.toLowerCase().startsWith(b.toLowerCase()) ? [b, t].filter(Boolean).join(" ") : t || b;
+}
+/** "PSA 10" → { graded: true, company: "PSA", grade: "10" }; "Raw" or blank → { graded: false } */
+function splitGrade(g = "") {
+  const s = String(g || "").trim();
+  if (!s || /^raw\b/i.test(s)) return { graded: false, company: "PSA", grade: "" };
+  const m = s.match(/^(PSA|BGS|SGC|CGC|TAG)\b\s*(.*)$/i);
+  return m ? { graded: true, company: m[1].toUpperCase(), grade: m[2].trim() } : { graded: true, company: "Other", grade: s };
+}
+/** The other way: { graded, company, grade } → "PSA 10" / "Raw" ("Other" = the grade box as typed, e.g. "HGA 9.5"). */
+const joinGrade = ({ graded, company, grade }) => (!graded ? "Raw" : company === "Other" ? String(grade || "").trim() : `${company} ${String(grade || "").trim()}`.trim());
+
 // ------------------------------------------------------------------ small line chart (portfolio)
 
 function lineChart(points, { valueKey = "value", costKey = "cost", label = "Portfolio value" } = {}) {
@@ -755,15 +783,31 @@ async function openItemEditor(row = null) {
   const show = (k, v) => (v == null || v === "" ? "—" : k === "condition" ? [v.scale, v.centering].filter(Boolean).join(" · ") || "set" : k === "facts" ? [v.year, v.set, v.player, v.number && "#" + v.number, v.parallel].filter(Boolean).join(" ") || "set" : Array.isArray(v) ? v.join(", ") || "—" : typeof v === "boolean" ? (v ? "on" : "off") : k === "status" ? STATUS_LABEL[v] || v : ["cost", "value", "listPrice", "soldPrice", "fees", "webFixedPrice"].includes(k) ? usd(v) : k === "priceUrl" ? "linked" : String(v).slice(0, 60));
   const r = row || { name: "", grade: "Raw", qty: 1, cost: "", value: "", category: "other", status: "in_stock", purchased: today(), tags: [] };
   const F = r.facts || {}, K = r.condition || {}, parts = status.conditionParts || {};
+  const S = splitSet(F.set, F.brand), G = splitGrade(r.grade);
   const partSel = (k) => `<select name="cond.${k}"><option value="">—</option>${opts(parts[k] || [], K[k])}</select>`;
   const fact = (k, label, ph = "") => `<label>${label}<input name="facts.${k}" value="${esc(F[k] || "")}" placeholder="${esc(ph)}"></label>`;
   const tick = (k, label) => `<label class="check"><input type="checkbox" name="facts.${k}"${F[k] ? " checked" : ""}> ${label}</label>`;
   const body = openModal(row ? "Edit card" : "Add a card", `
-    <form class="form-grid" data-form>
-      <label class="span2">Card name<input name="name" required value="${esc(r.name)}" placeholder="2023 Prizm Victor Wembanyama #136 Silver"></label>
-      <label>Grade<input name="grade" value="${esc(r.grade)}" placeholder="Raw, PSA 10, BGS 9.5"></label>
-      <label>Category<select name="category">${Object.keys(CAT_LABEL).map((c) => `<option value="${c}"${c === r.category ? " selected" : ""}>${esc(CAT_LABEL[c])}</option>`).join("")}</select></label>
+    <form class="form-grid" data-form data-carddrop>
       <label>What is it<select name="kind" data-kindsel><option value="card"${r.kind !== "sealed" ? " selected" : ""}>A card</option><option value="sealed"${r.kind === "sealed" ? " selected" : ""}>Sealed product (box, pack, case)</option></select></label>
+      <label>Category<select name="category">${Object.keys(CAT_LABEL).map((c) => `<option value="${c}"${c === r.category ? " selected" : ""}>${esc(CAT_LABEL[c])}</option>`).join("")}</select></label>
+      <fieldset class="span2 web-box" data-kind="card">
+        <legend>🃏 The card</legend>
+        <div class="form-grid">
+          <label>Brand<input name="x.brand" list="brandList" value="${esc(S.brand)}" placeholder="Panini, Topps, Upper Deck…" autocomplete="off"><datalist id="brandList">${BRANDS.map((b) => `<option value="${esc(b)}">`).join("")}</datalist></label>
+          <label>Type of card<input name="x.type" value="${esc(S.type)}" placeholder="Prizm, Chrome, Optic, Select…"></label>
+          <label>Player name<input name="facts.player" value="${esc(F.player || "")}" placeholder="Victor Wembanyama"></label>
+          <label>Card number<input name="facts.number" value="${esc(F.number || "")}" placeholder="136"></label>
+          <div class="span2 row" style="margin:0" role="radiogroup" aria-label="Raw or graded">
+            <label class="check"><input type="radio" name="x.graded" value="raw"${G.graded ? "" : " checked"}> Raw</label>
+            <label class="check"><input type="radio" name="x.graded" value="graded"${G.graded ? " checked" : ""}> Graded</label>
+          </div>
+          <label data-graded>Professional grader company<select name="x.company">${opts(COMPANIES, G.company)}</select></label>
+          <label data-graded>Grade<input name="x.grade" list="gradeNums" value="${esc(G.grade)}" placeholder="10" autocomplete="off"><datalist id="gradeNums">${GRADE_NUMS.map((g) => `<option value="${g}">`).join("")}</datalist></label>
+        </div>
+      </fieldset>
+      <label class="span2">Card name <span class="muted small">(fills in from the boxes above — change it if you like)</span><input name="name" required value="${esc(r.name)}" placeholder="2023 Panini Prizm Victor Wembanyama #136 Silver"></label>
+      <input type="hidden" name="grade" value="${esc(r.grade || "Raw")}">
       <label>Qty<input name="qty" type="number" min="1" value="${esc(r.qty)}"></label>
       <label>Paid each $<input name="cost" type="number" min="0" step="0.01" value="${esc(r.cost)}"></label>
       <label>Value each $<input name="value" type="number" min="0" step="0.01" value="${esc(r.value ?? "")}" placeholder="auto from sales page"></label>
@@ -777,10 +821,10 @@ async function openItemEditor(row = null) {
       <label class="span2">Sales page URL (for automatic values)<input name="priceUrl" value="${esc(r.priceUrl || "")}" placeholder="https://www.sportscardspro.com/game/..."></label>
       <label class="span2">Notes <span class="muted">(private — never shown on the website)</span><textarea name="notes" rows="2">${esc(r.notes || "")}</textarea></label>
       <fieldset class="span2 web-box" data-kind="card">
-        <legend>🃏 Card facts <span class="muted small">(the website shows these)</span></legend>
+        <legend>🃏 More about the card <span class="muted small">(the website shows these with the boxes above)</span></legend>
         <div class="form-grid">
-          ${fact("year", "Year", "2023")}${fact("set", "Set", "Panini Prizm")}${fact("player", "Player / character")}${fact("team", "Team")}
-          ${fact("number", "Card #", "136")}${fact("parallel", "Parallel / variant", "blank = base")}${fact("serial", "Serial", "23/99")}${fact("cert", "Cert #")}
+          ${fact("year", "Year", "2023")}${fact("team", "Team")}
+          ${fact("parallel", "Parallel / variant", "blank = base")}${fact("serial", "Serial", "23/99")}${fact("cert", "Cert #")}
           <div class="span2 row" style="margin:0">${tick("rookie", "Rookie")}${tick("auto", "Autograph")}${tick("relic", "Relic / patch")}</div>
           ${row?.pop ? `<p class="span2 small" style="margin:0">PSA population at ${esc(row.pop.grade)}: <b>${esc(row.pop.pop)}</b>${row.pop.higher != null ? ` · ${esc(row.pop.higher)} graded higher` : ""} · checked ${esc(when(row.pop.at))}${row.pop.base !== row.pop.pop ? "" : ""}</p>` : ""}
         </div>
@@ -827,7 +871,8 @@ async function openItemEditor(row = null) {
         <div class="photo-strip" data-photos></div>
         ${r.facts?.cert && /^PSA\b/i.test(r.grade || "") ? `<div class="row small" style="margin:.3rem 0 0"><button type="button" class="small ghost" data-psaphotos>🖼 PSA's own photos of cert ${esc(r.facts.cert)}</button>${r.facts.certVerified ? "<span class=\"chip good\">✓ matches PSA</span>" : ""}</div><div data-psaphotobox></div>` : ""}
         <div class="row" style="margin:.3rem 0 0"><label class="button small" for="photoIn">📷 Add photos</label><input type="file" id="photoIn" accept="image/*" multiple hidden><span class="small muted">Front first. Your own photos — up to 8.</span></div>
-        <div class="row" style="margin:.5rem 0 0;align-items:center" data-videobox></div>` : `<p class="small muted">Save the card first, then reopen it to add photos and a video.</p>`}
+        <div class="row" style="margin:.5rem 0 0;align-items:center" data-videobox></div>` : `<div class="photo-strip" data-newstrip></div>
+        <div class="row" style="margin:.3rem 0 0"><label class="button small" for="photoNew">📷 Add photos</label><input type="file" id="photoNew" accept="image/*" multiple hidden><span class="small muted">or drag pictures of the card onto this window. Front first — they go on with the card. (A video: reopen the card after adding it.)</span></div>`}
       </fieldset>
       ${hist.v.length > 1 ? `<div class="span2 small">Value over time ${sparkline(hist.v.slice(-60).map(([, v]) => v))} <span class="muted">${esc(day(hist.v[0][0]))} → ${esc(day(hist.v.at(-1)[0]))}</span></div>` : ""}
       ${hist.c.length ? `<details class="span2 small"><summary>Change history (${hist.c.length})</summary><ul class="tight">${hist.c.slice().reverse().map((e) => `<li>${esc(when(e.at))}${e.by ? " · " + esc(e.by) : ""}: ${Object.entries(e.f).map(([k, [a, b]]) => `${esc(FIELD_NAME[k] || k)} ${esc(show(k, a))} → <b>${esc(show(k, b))}</b>`).join("; ")}</li>`).join("")}</ul></details>` : ""}
@@ -839,6 +884,47 @@ async function openItemEditor(row = null) {
   const showKind = () => $$("[data-kind]", body).forEach((el) => (el.hidden = el.dataset.kind !== kindSel.value));
   kindSel.onchange = showKind;
   showKind();
+  const form = $("[data-form]", body);
+  // Raw / Graded: the company and grade boxes are for a slab only
+  const gradedOn = () => form.elements["x.graded"].value === "graded";
+  const showGraded = () => $$("[data-graded]", body).forEach((el) => (el.hidden = !gradedOn()));
+  $$('[name="x.graded"]', body).forEach((el) => (el.onchange = showGraded));
+  showGraded();
+  // The name follows the boxes (year, brand, type, player, number, parallel) until someone types their own over it
+  const nameIn = form.elements.name;
+  const autoName = () => {
+    const v = (n) => String(form.elements[n]?.value || "").trim();
+    const num = v("facts.number").replace(/^#/, "");
+    return [v("facts.year"), joinSet(v("x.brand"), v("x.type")), v("facts.player"), num && "#" + num, v("facts.parallel")].filter(Boolean).join(" ");
+  };
+  let lastAuto = autoName();
+  form.addEventListener("input", (e) => {
+    if (!/^(x\.brand|x\.type|facts\.(player|number|year|parallel))$/.test(e.target.name || "")) return;
+    const next = autoName();
+    if (!nameIn.value.trim() || nameIn.value === lastAuto) nameIn.value = next;
+    lastAuto = next;
+  });
+  // A new card's pictures wait here and go on right after Add card (an open card takes them at once — wireWebExtras)
+  const newPhotos = [];
+  if (!row) {
+    const drawNew = () => ($("[data-newstrip]", body).innerHTML = newPhotos.map((p, i) => `<span class="pthumb"><img src="${p.url}" alt="photo ${i + 1}"><button type="button" class="small ghost" data-rmnew="${i}" title="Remove this photo">✕ ${i ? "" : "front"}</button></span>`).join(""));
+    const holdNew = (files) => {
+      for (const file of files) {
+        if (newPhotos.length >= 8) { toast("Up to 8 photos."); break; }
+        newPhotos.push({ file, url: URL.createObjectURL(file) });
+      }
+      drawNew();
+    };
+    $("#photoNew", body).onchange = (e) => { holdNew([...e.target.files]); e.target.value = ""; };
+    $("[data-newstrip]", body).onclick = (e) => {
+      const b = e.target.closest("[data-rmnew]");
+      if (!b) return;
+      URL.revokeObjectURL(newPhotos[+b.dataset.rmnew].url);
+      newPhotos.splice(+b.dataset.rmnew, 1);
+      drawNew();
+    };
+    form.__dropPhotos = holdNew;
+  }
   const condSel = $("[data-condsel]", body), condHelp = $("[data-condhelp]", body);
   const showHelp = () => (condHelp.textContent = condSel.value ? `${status.conditions[condSel.value]}: ${status.conditionHelp?.[condSel.value] || ""}${K.at && K.scale === condSel.value ? ` Checked ${K.at}.` : ""}` : "One scale for every raw card: Near Mint, Lightly Played, Moderately Played, Heavily Played, Damaged.");
   condSel.onchange = showHelp;
@@ -848,6 +934,13 @@ async function openItemEditor(row = null) {
   $("[data-form]", body).onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
+    // The Add a card boxes → the card's set and grade text (see splitSet / joinGrade at the top)
+    const x = { brand: String(f["x.brand"] || "").trim(), type: String(f["x.type"] || "").trim(), graded: f["x.graded"] === "graded", company: f["x.company"] || "PSA", grade: String(f["x.grade"] || "").trim() };
+    for (const k of Object.keys(f)) if (k.startsWith("x.")) delete f[k];
+    if (f.kind !== "sealed") {
+      if (x.graded && !x.grade) return toast("Pick the grade (e.g. 10) — or choose Raw.", { error: true });
+      f.grade = joinGrade(x);
+    }
     // "facts.year" → f.facts.year, "cond.scale" → f.condition.scale (ticked boxes only arrive when ticked)
     f.facts = { rookie: false, auto: false, relic: false, ...(row?.facts?.certVerified ? { certVerified: true } : {}) };
     f.condition = {};
@@ -858,6 +951,7 @@ async function openItemEditor(row = null) {
       delete f[k];
     }
     if (f.kind === "sealed") { delete f.facts; delete f.condition; }
+    else Object.assign(f.facts, { brand: x.brand, set: joinSet(x.brand, x.type) });
     if (!f.consignorId) { f.consignorId = null; delete f.consignFloor; delete f.consignPct; }
     if (f.value === "") f.value = null;
     if (!f.sku) delete f.sku;
@@ -882,6 +976,15 @@ async function openItemEditor(row = null) {
     modal.close();
     toast(row ? "Saved" : "Added to inventory");
     const saved = await res.json().catch(() => null);
+    if (!row && newPhotos.length && saved?.id) {
+      try {
+        await postCardPhotos(saved.id, newPhotos.map((p) => p.file));
+        toast(`Added to inventory with ${plural(newPhotos.length, "photo")}`);
+      } catch (err) {
+        toast(`Added to inventory, but a photo didn't go on: ${err.message} — open the card to add it again.`, { error: true });
+      }
+      newPhotos.forEach((p) => URL.revokeObjectURL(p.url));
+    }
     if (f.web && !row?.web && saved?.id) webReport([saved.id]); // just put on the website: say where it stands
     if ($("#tab-inventory").classList.contains("active") && invView === "stock") loadStock();
   };
@@ -2492,6 +2595,32 @@ async function recordTiltVideo(onDone) {
 
 // ------------------------------------------------------------------ MJC website: photos + description inside the editor
 
+/**
+ * Pictures of a card → its photos, in order (the first is the front): 📷 Add photos, a picture dropped on the card's
+ * window, and a new card's pictures right after Add card all go through here. onEach(photos) after each one.
+ */
+async function postCardPhotos(id, files, onEach = () => {}) {
+  for (const file of files) {
+    const { img, url } = await readAsImage(file);
+    const data = drawScaled(img, 1800).toDataURL("image/jpeg", 0.9);
+    const thumb = drawScaled(img, 600).toDataURL("image/jpeg", 0.82); // what the website's grid shows
+    URL.revokeObjectURL(url);
+    const r = await fetch(`/api/inventory/${encodeURIComponent(id)}/photos`, json("POST", { data, thumb }));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `The photo wasn't saved (${r.status})`);
+    onEach(j.photos);
+  }
+}
+
+/** Pictures dropped on the app anywhere but Research or a card's window (app.js) → Inventory → Bulk scan: the same
+ *  reader the phone's pictures go to, so each card is read, priced and added from that list. */
+function scanDropped(files) {
+  const pics = files.filter((f) => /^image\/(jpeg|png|webp|gif)$/.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name));
+  if (!pics.length) return toast("That picture can't be read here — use a JPEG, PNG or WebP (an iPhone's HEIC: share it as JPEG / Most Compatible).", { error: true });
+  if (invView !== "scan" || !$("#tab-inventory").classList.contains("active")) { invView = "scan"; goTab("inventory"); }
+  addScanFiles(pics, { duplex: false });
+}
+
 function wireWebExtras(row, body) {
   const strip = $("[data-photos]", body);
   let photos = [...(row.photos || [])];
@@ -2501,24 +2630,16 @@ function wireWebExtras(row, body) {
     $$("[data-first]", strip).forEach((b) => (b.onclick = async () => { photos = (await (await fetch(`/api/inventory/${row.id}/photos/order`, json("POST", { photos: [b.dataset.first] }))).json()).photos; draw(); }));
   };
   draw();
-  $("#photoIn", body).onchange = async (e) => {
-    for (const file of e.target.files) {
-      try {
-        const { img, url } = await readAsImage(file);
-        const data = drawScaled(img, 1800).toDataURL("image/jpeg", 0.9);
-        const thumb = drawScaled(img, 600).toDataURL("image/jpeg", 0.82); // what the website's grid shows
-        URL.revokeObjectURL(url);
-        const r = await fetch(`/api/inventory/${row.id}/photos`, json("POST", { data, thumb }));
-        const j = await r.json();
-        if (!r.ok) { toast(j.error, { error: true }); break; }
-        photos = j.photos;
-        draw();
-      } catch (err) {
-        toast(err.message, { error: true });
-      }
+  const addPhotos = async (files) => {
+    try {
+      await postCardPhotos(row.id, files, (p) => { photos = p; draw(); });
+    } catch (err) {
+      toast(err.message, { error: true });
     }
-    e.target.value = "";
   };
+  $("#photoIn", body).onchange = async (e) => { const files = [...e.target.files]; e.target.value = ""; await addPhotos(files); };
+  const form = $("[data-form]", body);
+  if (form) form.__dropPhotos = addPhotos; // a picture dropped on the open card (app.js) goes on it
   // a slab: PSA's own pictures of it, to compare with the one in hand
   const psaBtn = $("[data-psaphotos]", body);
   if (psaBtn) psaBtn.onclick = async () => {
@@ -2817,7 +2938,7 @@ async function loadMjc() {
 // ------------------------------------------------------------------ SHARED INVENTORY (both computers, one set of cards)
 
 const ago = (iso) => (iso ? (Date.now() - Date.parse(iso) < 60000 ? "just now" : when(iso)) : "never");
-const KEY_NAMES = { GEMINI_API_KEY: "Gemini", EBAY_CLIENT_ID: "eBay", EBAY_CLIENT_SECRET: "eBay", PSA_API_TOKEN: "PSA", SPORTSCARDSPRO_API_TOKEN: "SportsCardsPro", PRICECHARTING_API_TOKEN: "PriceCharting" };
+const KEY_NAMES = { GEMINI_API_KEY: "Gemini", EBAY_CLIENT_ID: "eBay", EBAY_CLIENT_SECRET: "eBay", PSA_API_TOKEN: "PSA", SPORTSCARDSPRO_API_TOKEN: "SportsCardsPro", PRICECHARTING_API_TOKEN: "PriceCharting", ACCESS_PIN: "the phone / iPad PIN", HELPER_PIN: "the helper PIN" };
 async function teamPanelHtml() {
   const t = await getJSON("/api/team").catch(() => null);
   if (!t) return "";

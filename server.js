@@ -3486,8 +3486,10 @@ const REPO = "Jdemasse-Urm/card-research-bot";
 let updateCache = null;
 const semver = (v) => String(v || "").replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
 const newer = (a, b) => { const x = semver(a), y = semver(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+// GitHub's answer is kept 15 minutes (3.32, was 6 hours: the desktop app looks every 20 — electron/main.js UPDATE_EVERY).
+// GitHub allows 60 unsigned asks an hour from one address, so even both computers on one Wi-Fi use under 10.
 app.get("/api/update-check", async (req, res) => {
-  if (updateCache && !req.query.force && Date.now() - updateCache.at < 6 * 3600000) return res.json(updateCache.value);
+  if (updateCache && !req.query.force && Date.now() - updateCache.at < 15 * 60000) return res.json(updateCache.value);
   let value;
   try {
     const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { "user-agent": "card-research-bot", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(15000) });
@@ -3685,7 +3687,7 @@ team.start({
  * The shared copy wins: a key saved on Joseph's PC is the one Dad's Mac uses, with nothing to type there. A key only
  * this computer has goes up once (never over one already shared).
  */
-const KEY_LABEL = { GEMINI_API_KEY: "Gemini key", EBAY_CLIENT_ID: "eBay App ID", EBAY_CLIENT_SECRET: "eBay Cert ID", PSA_API_TOKEN: "PSA token", SPORTSCARDSPRO_API_TOKEN: "SportsCardsPro token", PRICECHARTING_API_TOKEN: "PriceCharting token" };
+const KEY_LABEL = { GEMINI_API_KEY: "Gemini key", EBAY_CLIENT_ID: "eBay App ID", EBAY_CLIENT_SECRET: "eBay Cert ID", PSA_API_TOKEN: "PSA token", SPORTSCARDSPRO_API_TOKEN: "SportsCardsPro token", PRICECHARTING_API_TOKEN: "PriceCharting token", ACCESS_PIN: "PIN", HELPER_PIN: "helper PIN" };
 function keyLabel(k) { return KEY_LABEL[k] || k; }
 function useSharedKeys() {
   const vars = {};

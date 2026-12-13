@@ -13,6 +13,32 @@ process.env.CARD_BOT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "tcrb-inv-"));
 const store = await import("../lib/store.js");
 const find = (id) => store.inventory().find((r) => r.id === id);
 
+test("Add a card's boxes (brand, type, player, number, raw / graded, company, grade) fill the card's set and grade — and reopen as typed", () => {
+  // 12/13 Joseph: "on the manual add we need to add these fields Brand, Type of card (ie Prizm), Player name, Card number,
+  // Raw, Graded, Professional grader company, Grade". The page's own helpers, run as they are in public/business.js.
+  const src = fs.readFileSync(new URL("../public/business.js", import.meta.url), "utf8");
+  const block = src.match(/\nconst BRANDS = [\s\S]*?\nconst joinGrade = [^\n]*\n/)?.[0];
+  assert.ok(block, "the helpers are in business.js");
+  const { splitSet, joinSet, splitGrade, joinGrade } = new Function(block + "; return { splitSet, joinSet, splitGrade, joinGrade };")();
+  assert.equal(joinSet("Panini", "Prizm"), "Panini Prizm", "brand + type = the set every other part already reads");
+  assert.equal(joinSet("Panini", "Panini Prizm"), "Panini Prizm", "a type typed with its brand isn't doubled");
+  assert.equal(joinSet("", "Prizm"), "Prizm");
+  assert.deepEqual(splitSet("Panini Prizm"), { brand: "Panini", type: "Prizm" }, "a card saved before 3.32 opens with its brand split off");
+  assert.deepEqual(splitSet("Topps Chrome Update"), { brand: "Topps", type: "Chrome Update" });
+  assert.deepEqual(splitSet("Upper Deck Exquisite"), { brand: "Upper Deck", type: "Exquisite" }, "a two-word brand");
+  assert.deepEqual(splitSet("Prizm"), { brand: "", type: "Prizm" }, "no known brand: it all stays in Type of card");
+  assert.deepEqual(splitSet("Mosaic", "Panini"), { brand: "Panini", type: "Mosaic" }, "the brand saved with the card wins");
+  for (const g of ["PSA 10", "BGS 9.5", "SGC 8", "CGC 9", "Raw"]) assert.equal(joinGrade(splitGrade(g)), g, g + " opens and saves back the same");
+  assert.deepEqual(splitGrade("PSA 10"), { graded: true, company: "PSA", grade: "10" });
+  assert.equal(splitGrade("").graded, false, "no grade = raw");
+  assert.deepEqual(splitGrade("HGA 9.5"), { graded: true, company: "Other", grade: "HGA 9.5" }, "a grader not on the list is kept as typed");
+  assert.equal(joinGrade({ graded: true, company: "BGS", grade: "9.5" }), "BGS 9.5");
+  assert.equal(joinGrade({ graded: false, company: "PSA", grade: "10" }), "Raw", "Raw ignores the company and grade boxes");
+  // the server keeps the brand beside the set it's part of
+  const a = store.addInventory({ name: "2023 Panini Prizm Victor Wembanyama #136", grade: "PSA 10", facts: { brand: "Panini", set: "Panini Prizm", player: "Victor Wembanyama", number: "#136" } });
+  assert.deepEqual([find(a.id).facts.brand, find(a.id).facts.set, find(a.id).facts.number, find(a.id).grade], ["Panini", "Panini Prizm", "136", "PSA 10"]);
+});
+
 test("bulk edit changes only what was filled in, records who did it, and undo puts every card back", () => {
   const a = store.addInventory({ name: "Card A", location: "Box 1", tags: ["pc"] });
   const b = store.addInventory({ name: "Card B", location: "Box 2", cost: 5 });

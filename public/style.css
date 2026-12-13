@@ -74,6 +74,10 @@ input[type=text], input[type=password] { font: inherit; width: 100%; padding: .6
 @media (max-width: 900px) { .lookup-grid > .panel { position: static; } }
 .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 1.2rem; text-align: center; cursor: pointer; transition: .15s; min-height: 170px; display: flex; flex-direction: column; justify-content: center; }
 .drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+/* 3.32: a picture dragged over the app, anywhere — says where it will go (app.js dropTarget); never catches the drop itself */
+.drop-cover { position: fixed; inset: .6rem; z-index: 9999; display: none; place-items: center; padding: 2rem; text-align: center; font-size: 1.25rem; font-weight: 700; color: var(--ink); background: color-mix(in srgb, var(--bg) 82%, transparent); border: 3px dashed var(--accent); border-radius: 16px; pointer-events: none; }
+.drop-cover.on { display: grid; }
+dialog.drop-over { outline: 3px dashed var(--accent); outline-offset: -8px; }
 .drop-icon { font-size: 1.8rem; color: var(--muted); }
 .thumbs { display: flex; gap: .5rem; justify-content: center; flex-wrap: wrap; margin-top: .6rem; }
 .thumb { position: relative; }
@@ -404,7 +408,7 @@ button.big { font-size: 1.05rem; padding: .7rem 1.2rem; }
 /* 3.10: phone QR code, scan fixes */
 .qr { width: 240px; max-width: 100%; background: #fff; padding: 8px; border-radius: 10px; }
 .qr svg { width: 100%; height: auto; display: block; }
-[data-kind][hidden] { display: none !important; }
+[data-kind][hidden], [data-graded][hidden] { display: none !important; }
 /* 3.11: the Shop tab */
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: color-mix(in srgb, var(--gold) 8%, transparent); }
